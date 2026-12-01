@@ -696,12 +696,16 @@ export class AiConverter {
   }
 
   // 読み reading (先頭から) のうち、from 文字目から後ろに対応するキーの並び (typedKeys のコメント)。
-  // 前の方を固定して後ろだけ変換するときは、固定した分のキーを除いて位置をずらす
+  // 前の方を固定して後ろだけ変換するときは、固定した分のキーを除いて位置をずらす。
+  // 渡すのは PC 版 (Composer::prime_keys) と同じく、読みに英字が残っているとき、または l・x を打ったとき・
+  // 大文字の混ざる辞書の英字の語 (GitHub・OpenAI) を打ったらしいときだけ。全部かなの読みにいつも渡すと、
+  // neko -> neko のように打ったままの英字を選んでしまう (PC 版で起きた)
   private static keysFor(reading: string, from: number): TypedKeys | undefined {
     const f = AiConverter.typedKeys;
     if (f === undefined || from >= reading.length) { return undefined; }
     const tk = f(reading);
     if (tk === undefined || tk.spans.length !== reading.length) { return undefined; }
+    if (!/[A-Za-z]/.test(reading.slice(from)) && !/[lx]/.test(tk.keys) && !kkc.hasLatinWord(tk.keys)) { return undefined; }
     const base = from > 0 ? tk.spans[from - 1] : 0;
     const end = tk.spans[reading.length - 1];
     if (end <= base) { return undefined; }

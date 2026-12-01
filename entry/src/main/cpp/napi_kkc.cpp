@@ -448,6 +448,40 @@ napi_value SetSuggest(napi_env env, napi_callback_info info) {
     return r;
 }
 
+// 打ったキーの中に、2 字目以降に大文字があり小文字も混ざる辞書の英字の語 (GitHub・OpenAI・iPhone) の綴り (4 字以上) があるか。
+// 読みが全部かなのときにキーの並びを渡すかを決める (PC 版 Composer::has_latin_word と同じ。かなだけの読みに渡すと neko -> neko の
+// ように打ったままの英字を選んでしまうので、渡すのは英字の語が打たれたらしいときだけ)。辞書を読むだけなので、変換中でも待たない
+napi_value HasLatinWord(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1];
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    bool hit = false;
+    if (g_engine && argc >= 1) {
+        std::u16string low = u16_arg(env, argv[0]);
+        for (auto& c : low) { if (c >= u'A' && c <= u'Z') c = char16_t(c + 32); }
+        auto camel = [](const uint16_t* w, int n) {
+            bool up = false, lo = false;
+            for (int i = 0; i < n; i++) {
+                if (w[i] >= u'A' && w[i] <= u'Z') { if (i > 0) up = true; }
+                else if (w[i] >= u'a' && w[i] <= u'z') lo = true;
+            }
+            return up && lo;
+        };
+        uint16_t buf[128];
+        for (size_t i = 0; i < low.size() && !hit; i++) {
+            for (size_t n = 4; i + n <= low.size() && n <= 24; n++) {
+                const char16_t c = low[i + n - 1];
+                if (!((c >= u'a' && c <= u'z') || (c >= u'0' && c <= u'9'))) break;
+                const int m = kkc_latin_word(g_engine, reinterpret_cast<const uint16_t*>(low.data() + i), int(n), buf, 128);
+                if (m > 0 && camel(buf, m)) { hit = true; break; }
+            }
+        }
+    }
+    napi_value r;
+    napi_get_boolean(env, hit, &r);
+    return r;
+}
+
 // 予測: 読みが prefix で始まり、あと maxExtra 字までの辞書の語を、よく使う順に最大 maxOut 個 (辞書を読むだけなので、変換中でも待たない)
 napi_value Complete(napi_env env, napi_callback_info info) {
     size_t argc = 3;
@@ -1037,6 +1071,7 @@ napi_value Init(napi_env env, napi_value exports) {
         {"convert", nullptr, Convert, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"convertAsync", nullptr, ConvertAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"complete", nullptr, Complete, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"hasLatinWord", nullptr, HasLatinWord, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setUserWords", nullptr, SetUserWords, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"times", nullptr, Times, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setSuggest", nullptr, SetSuggest, nullptr, nullptr, nullptr, napi_default, nullptr},

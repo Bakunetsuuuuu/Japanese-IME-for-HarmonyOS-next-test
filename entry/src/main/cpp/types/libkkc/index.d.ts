@@ -28,6 +28,9 @@ export interface KkcResult {
  *  keys・spans (PCモードの物理キーボードだけ): 打ったとおりのキーと、読みの i 文字目がキーの何文字目までで決まったか
  *  (spans の長さ = 読みの字数)。渡すと英字の打ち分けを S9・M5・XS6 が学んだ形 (mid2) で使う */
 export const convert: (ctx: string, kana: string, max: number, keys?: string, spans?: number[]) => KkcResult;
+/** 打ったキーの中に、大文字の混ざる辞書の英字の語 (GitHub・OpenAI) の綴り (4 字以上) があるか。読みが全部かなのとき、
+ *  キーの並びを渡すかを決めるのに使う (PC 版 Composer::has_latin_word と同じ) */
+export const hasLatinWord: (keys: string) => boolean;
 /** 変換 (裏のスレッドで。UI を止めない)。keys・spans は convert と同じ */
 export const convertAsync: (ctx: string, kana: string, max: number, keys?: string, spans?: number[]) => Promise<KkcResult>;
 /** 予測: 読みが prefix で始まり、あと maxExtra 字までの辞書の語を、よく使う順に最大 maxOut 個 */
