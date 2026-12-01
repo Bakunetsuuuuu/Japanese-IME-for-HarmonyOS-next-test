@@ -99,9 +99,10 @@ export class PcTrace {
     PcTrace.field = FIELD_UNKNOWN;
   }
 
-  static fieldKind(secure: boolean): void {
+  // bundle = 入力欄を持つアプリ (EditorAttribute.bundleName。空のこともある)
+  static fieldKind(secure: boolean, bundle: string): void {
     PcTrace.field = secure ? FIELD_SECURE : FIELD_PLAIN;
-    PcTrace.ev('field', secure ? 'secure' : 'plain');
+    PcTrace.ev('field', `${secure ? 'secure' : 'plain'} app=${bundle}`);
   }
 
   // ---- 物理キー (PcModeController.onKeyEvent) ----

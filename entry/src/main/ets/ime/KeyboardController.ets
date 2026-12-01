@@ -315,6 +315,14 @@ export class InputHandler {
   private composingWatermark: string = '';
   // この入力欄が setPreviewTextSync に対応しているか (onInputStart で判定)。
   private previewSupported: boolean = false;
+  // 入力欄が同期の呼び出し (〜Sync) にすぐ答えるか。答えない欄 (HarmonyOS PC の Android コンテナの欄) では、
+  // getTextIndexAtCursorSync・setPreviewTextSync が約 6 秒止まってから 12800003 で失敗し、その間 IME 全体が
+  // 固まる (止まりが続くとシステムに落とされる)。欄に入ったら非同期の getTextIndexAtCursor で確かめ、
+  // CLIENT_PROBE_MS 以内に答えた欄でだけ同期の呼び出しを使う (確かめ終わるまでも使わない)
+  private clientChecked: boolean = false;
+  private clientSlow: boolean = false;
+  private clientProbeSeq: number = 0;
+  private static readonly CLIENT_PROBE_MS: number = 300;
   // 対応可否がまだ分からない (getEditorAttribute の応答待ち) か。
   // onInputStart は「まず false にして publishPreviewMode → 非同期で本当の値が
   // 来たらもう一度」の順で走るので、対応している欄でも一瞬だけ
@@ -392,7 +400,54 @@ export class InputHandler {
     this.selfEditUntil = Date.now() + InputHandler.SELF_EDIT_MS;
   }
 
+  // 入力欄が同期の呼び出しにすぐ答えるかを確かめる (clientChecked のコメント)。答えたらカーソルの位置も覚える
+  private probeClient(client: inputMethodEngine.InputClient): void {
+    const seq = ++this.clientProbeSeq;
+    this.clientChecked = false;
+    this.clientSlow = false;
+    const t0 = Date.now();
+    const settle = (slow: boolean, why: string): void => {
+      if (seq !== this.clientProbeSeq || this.clientChecked) { return; }
+      this.clientChecked = true;
+      this.clientSlow = slow;
+      PcTrace.ev('client', `${why} ${Date.now() - t0}ms slow=${slow}`);  // [PC-TRACE]
+      if (slow) { console.info(`shuntiIME input field does not answer sync calls (${why}): no preview, async only`); }
+      this.publishPreviewMode();
+      if (!slow) { this.syncPreviewText(); }
+    };
+    const timer = setTimeout(() => { settle(true, 'timeout'); }, InputHandler.CLIENT_PROBE_MS);
+    try {
+      client.getTextIndexAtCursor().then((i: number) => {
+        clearTimeout(timer);
+        if (seq === this.clientProbeSeq && !this.clientChecked && i >= 0) { this.hostCursor = i; }
+        settle(false, 'ok');
+      }).catch((_e: Error) => {
+        clearTimeout(timer);
+        settle(false, 'error');   // 古い OS など、問い合わせ自体が無い: 遅いわけではない
+      });
+    } catch (_e) {
+      clearTimeout(timer);
+      settle(false, 'error');
+    }
+  }
+
+  // 同期の呼び出し (〜Sync) を使ってよいか (clientChecked のコメント)
+  private syncCallsOk(): boolean {
+    return this.clientChecked && !this.clientSlow;
+  }
+
+  // 同期の呼び出しが返るまでに時間が掛かった: 確かめたときは速くても、この欄では以後使わない (念のための網)
+  private noteSyncCall(t0: number, what: string): void {
+    const ms = Date.now() - t0;
+    if (ms < 1000 || this.clientSlow) { return; }
+    this.clientSlow = true;
+    console.info(`shuntiIME ${what} took ${ms}ms: no more sync calls in this field`);
+    PcTrace.ev('client', `${what} ${ms}ms slow=true`);  // [PC-TRACE]
+    this.publishPreviewMode();
+  }
+
   private syncHostCursor(): void {
+    if (!this.syncCallsOk()) { return; }
     try {
       const i = this.inputClient?.getTextIndexAtCursorSync() ?? -1;
       if (i >= 0) { this.hostCursor = i; }
@@ -1103,7 +1158,9 @@ export class InputHandler {
     const alt = rep.shown[index];
     const old = rep.cur + rep.suffix;
     let before = '';
-    try { before = this.inputClient?.getForwardSync(old.length) ?? ''; } catch (_e) { before = ''; }
+    if (this.syncCallsOk()) {
+      try { before = this.inputClient?.getForwardSync(old.length) ?? ''; } catch (_e) { before = ''; }
+    }
     if (before !== old) {
       // 指でカーソルを動かした・アプリが書き換えたなど: ほかの字を消さないよう触らない
       this.glideRep = undefined;
@@ -2253,7 +2310,7 @@ export class InputHandler {
         this.previewSupportPending = false;
         this.publishPreviewMode();
         this.secureField = SECURE_PATTERNS.indexOf(attr.inputPattern) >= 0;
-        PcTrace.fieldKind(this.secureField);  // [PC-TRACE]
+        PcTrace.fieldKind(this.secureField, attr.bundleName ?? '');  // [PC-TRACE]
         InputLog.setFieldPattern(attr.inputPattern);
       })
       .catch((_e: Error) => {
@@ -2281,7 +2338,7 @@ export class InputHandler {
     // が指す座標系ごと無効になる。持ち越すと別の場所を編集しかねない。
     this.hostUndoStack = [];
     this.hostCursor = 0;
-    this.syncHostCursor();
+    this.probeClient(client);
     this.setPendingBracketClose('');
     this.conversionEnd = 0;
     AppStorage.setOrCreate('convEnd', 0);
@@ -2298,6 +2355,8 @@ export class InputHandler {
     this.cancelPreviewText();
     this.previewSupported = false;
     this.secureField = false;
+    this.clientProbeSeq++;
+    this.clientChecked = false;
     this.publishPreviewMode();
     this.kbController = undefined;
     this.inputClient = undefined;
@@ -2480,7 +2539,7 @@ export class InputHandler {
       try {
         // getForward = カーソルの前、getBackward = カーソルの後ろ (名前と逆。deleteForward が前を消すのと同じ)。
         // getBackwardSync にしていて、文の途中で消すとカーソルの後ろの字を覚え、取消キーで「いう」の代わりに「ええ」が入った (2026-10-14)
-        deleted = this.inputClient?.getForwardSync(1) ?? '';
+        deleted = this.syncCallsOk() ? (this.inputClient?.getForwardSync(1) ?? '') : '';
       } catch (_e) {
         deleted = '';
       }
@@ -3396,11 +3455,15 @@ export class InputHandler {
   // コメント参照)。
   // 入力欄のカーソルの本当の位置 (HarmonyOS 7 で正しく取れる。取れなければ -1)
   private hostIndex(): number {
+    if (!this.syncCallsOk()) { return -1; }
+    const t0 = Date.now();
     try {
       const i = this.inputClient?.getTextIndexAtCursorSync() ?? -1;
       return i >= 0 ? i : -1;
     } catch (_e) {
       return -1;
+    } finally {
+      this.noteSyncCall(t0, 'getTextIndexAtCursorSync');
     }
   }
 
@@ -3630,7 +3693,7 @@ export class InputHandler {
   // なので、その場合だけパネルに戻して見えなくならないようにする。
   // 両方を自分でOFFにした場合は意図どおり何も出さない (設定画面で警告済み)。
   private publishPreviewMode(): void {
-    const fieldActive = this.composingInField && this.previewSupported;
+    const fieldActive = this.composingInField && this.previewSupported && this.syncCallsOk();
     AppStorage.setOrCreate('previewInField', fieldActive);
     AppStorage.setOrCreate('showComposingPanel',
       this.composingInPanel || (this.composingInField && !fieldActive && !this.previewSupportPending));
@@ -3643,7 +3706,7 @@ export class InputHandler {
   // プレビューを終了する。updateCandidates の入口/出口から呼ぶので、
   // composing を変える経路すべてがここを通る。
   private syncPreviewText(): void {
-    if (!this.previewSupported || !this.composingInField) { return; }
+    if (!this.previewSupported || !this.composingInField || !this.syncCallsOk()) { return; }
     const text = this.previewTextForState();
     PcTrace.preview(text);  // [PC-TRACE]
     if (text.length === 0) {
@@ -3654,7 +3717,12 @@ export class InputHandler {
       if (!this.previewActive) { this.previewBase = this.hostIndex(); this.previewSent = ''; }
       // range は「置き換える範囲」。-1/-1 で現在のプレビュー(無ければ
       // カーソル位置)を差し替える指定になる。
-      this.inputClient?.setPreviewTextSync(text, { start: -1, end: -1 });
+      const t0 = Date.now();
+      try {
+        this.inputClient?.setPreviewTextSync(text, { start: -1, end: -1 });
+      } finally {
+        this.noteSyncCall(t0, 'setPreviewTextSync');
+      }
       this.previewActive = true;
       this.previewLen = text.length;
       this.previewSent += text;
@@ -3680,6 +3748,7 @@ export class InputHandler {
     if (idx < 0 || idx <= base + expect) { return false; }
     const n = idx - base;
     let before = '';
+    if (!this.syncCallsOk()) { return false; }
     try { before = this.inputClient?.getForwardSync(n) ?? ''; } catch (_e) { return false; }
     // 指で動かした・アプリが書き換えたなど、送った字そのままでなければ触らない (ほかの字を消さないため)
     if (n !== this.previewSent.length || before !== this.previewSent) { return false; }
@@ -4455,7 +4524,7 @@ export class InputHandler {
       }
     }
     this.markSelfEdit();
-    if (!previewCommitted && this.cursorIntoPair) {
+    if (!previewCommitted && this.cursorIntoPair && this.syncCallsOk()) {
       // 括弧を組で入れた: 同期の API で入れてすぐ中へ動かす (待ってから動かすとカーソルが跳ぶのが見えた。ユーザー 2026-10-13)
       let inserted = false;
       try {
