@@ -9,6 +9,8 @@
 *.jsonl
 debug_input_log*
 tools/.inputlog/
+# tools/pull_pc_trace.js (PCモードの詳細トレース) の保存先
+tools/.pctrace/
 __pycache__/
 tools/.cache/
 

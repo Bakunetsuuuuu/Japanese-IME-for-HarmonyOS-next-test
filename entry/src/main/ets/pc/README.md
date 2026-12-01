@@ -136,3 +136,15 @@ Android コンテナの入力欄から離れても `inputStop` が来ないこ�
 - 再変換
 - かな入力（物理キーボードのかな配列）・JIS 配列
 - Android コンテナ（卓易通）のアプリの欄での物理キー入力（システム側でキーが渡されない。上記参照）
+
+## 詳細トレース（デバッグビルドのみ）
+
+物理キー 1 打ごとに「届いたキー・IME が飲んだか素通ししたか・前後の状態」と、変換（その場の変換・裏の変換の時間と候補）・確定・入力欄の表示を、同じ打鍵番号 `kid` で結び付けて hilog に流す（`PcTrace.ets`）。リリースビルドでは動かない。パスワードの欄と、欄の種類がまだ分からない間は文字を残さず長さだけ。
+
+```
+hdc tconn 192.168.0.18:12345          # Wi-Fi のとき
+node tools/pull_pc_trace.js            # 打ち終わったら Ctrl+C → tools/.pctrace/pc_trace_<日時>.jsonl
+jq -c 'select(.kid == 42)' tools/.pctrace/pc_trace_*.jsonl   # 42 打鍵目に関係する記録だけ
+```
+
+要らなくなったら、`// [PC-TRACE]` の付いた行と `PcTrace.ets`・`tools/pull_pc_trace.js` を消せば外れる（手順は `PcTrace.ets` の冒頭）。

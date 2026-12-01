@@ -35,6 +35,7 @@ import { SentenceFlow } from './SentenceFlow';
 import { ClipboardPins } from './ClipboardPins';
 import { ClipHistory, ClipItem } from './ClipHistory';
 import { PcModeController } from '../pc/PcModeController';
+import { PcTrace } from '../pc/PcTrace';  // [PC-TRACE]
 
 // 英語・中国語のなぞりで入れた語 (cur)、候補の全部 (all)、帯に出しているもの (shown)、語の後ろに付けた字 (英語は空白)
 interface GlideRep {
@@ -2245,12 +2246,14 @@ export class InputHandler {
     // 入力ログは、この欄が secure (パスワード等) か分かるまで保留にする。
     InputLog.beginField();
     this.secureField = false;
+    PcTrace.fieldStart();  // [PC-TRACE]
     client.getEditorAttribute()
       .then((attr: inputMethodEngine.EditorAttribute) => {
         this.previewSupported = attr.isTextPreviewSupported === true;
         this.previewSupportPending = false;
         this.publishPreviewMode();
         this.secureField = SECURE_PATTERNS.indexOf(attr.inputPattern) >= 0;
+        PcTrace.fieldKind(this.secureField);  // [PC-TRACE]
         InputLog.setFieldPattern(attr.inputPattern);
       })
       .catch((_e: Error) => {
@@ -3642,6 +3645,7 @@ export class InputHandler {
   private syncPreviewText(): void {
     if (!this.previewSupported || !this.composingInField) { return; }
     const text = this.previewTextForState();
+    PcTrace.preview(text);  // [PC-TRACE]
     if (text.length === 0) {
       this.cancelPreviewText();
       return;
@@ -4027,6 +4031,7 @@ export class InputHandler {
       const at = now.indexOf(picked);
       AppStorage.setOrCreate('selectedCandidateIndex', at >= 0 ? at : Math.max(0, Math.min(idx, now.length - 1)));
     }
+    PcTrace.candsRefreshed();  // [PC-TRACE]
   }
 
   // 後回しにした「おまけ」候補を、指が止まってから足すためだけの再計算。
@@ -4367,6 +4372,7 @@ export class InputHandler {
   }
 
   insertText(text: string, opts?: InsertTextOptions): void {
+    PcTrace.commit(text, opts?.raw === true ? 'raw' : 'insert');  // [PC-TRACE]
     this.retype = undefined;   // 確定の後に afterCommitRetype が付け直す
     // 辞書の自由入力中は、確定した文字をホストアプリではなくパネル内の欄に送る。
     //

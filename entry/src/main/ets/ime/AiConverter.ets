@@ -5,6 +5,7 @@ import { bracketVariants } from './Brackets';
 // 辞書とモデル (rawfile の kkc_lex.bin / kkc_model.bin、合わせて約 115MB) は HAP の中のまま mmap して使う
 // (端末に写さない。ArkTS の heap にも載せない)。
 import kkc, { ZhResult, KkcResult, GlideResult } from 'libkkc.so';
+import { PcTrace } from '../pc/PcTrace';  // [PC-TRACE]
 import type common from '@ohos.app.ability.common';
 import fs from '@ohos.file.fs';
 import { DEBUG_INPUT_LOG } from './InputLog';
@@ -525,9 +526,12 @@ export class AiConverter {
     const key = AiConverter.key(ctx2, tail);
     const hit = AiConverter.cache.get(key);
     if (hit !== undefined && hit.cands.length > 0) {
+      PcTrace.conv('hit', tail, 0, hit.cands);  // [PC-TRACE]
       return;
     }
+    const traceT0 = Date.now();  // [PC-TRACE]
     const r = kkc.convert(ctx2, tail, AiConverter.CANDIDATES);
+    PcTrace.conv('sync', tail, Date.now() - traceT0, r.cands);  // [PC-TRACE]
     if (AiConverter.cache.size > 256) {
       AiConverter.cache.clear();
     }
@@ -832,6 +836,7 @@ export class AiConverter {
     kkc.convertAsync(ctx, kana, AiConverter.CANDIDATES).then((r: KkcResult) => {
       AiConverter.lastMs = Date.now() - t0;
       AiConverter.lastRunMs = r.runMs;
+      PcTrace.conv('async', kana, AiConverter.lastMs, r.cands);  // [PC-TRACE]
       if (DEBUG_INPUT_LOG) {   // 変換 1 回の時間の内訳 (開発版のログだけ)
         const tt: number[] = kkc.times();
         console.info(`shuntiIME AiConverter ${kana.length}字 全体 ${AiConverter.lastMs}ms = 順番待ち ${r.waitMs.toFixed(0)} + 変換 ${r.runMs.toFixed(0)} + 受け取り ${r.deliverMs.toFixed(0)} [${tt.map((x: number) => x.toFixed(1)).join(' ')}]`);

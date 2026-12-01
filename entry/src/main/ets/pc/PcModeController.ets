@@ -19,6 +19,7 @@ import type { KeyEvent as InputKeyEvent } from '@ohos.multimodalInput.keyEvent';
 import type { InputHandler, KeyboardController } from '../ime/KeyboardController';
 import { InputState, InputMode } from '../ime/KeyboardController';
 import { InputLog } from '../ime/InputLog';
+import { PcTrace } from './PcTrace';  // [PC-TRACE]
 import { KeyboardDeviceMonitor } from './KeyboardDeviceMonitor';
 import { PhysicalKeyRouter, PcKeyHost } from './PhysicalKeyRouter';
 import { PcSettingsStore, PcSettings, PC_MODE_AUTO, PC_MODE_ON, PC_MODE_OFF } from './PcSettings';
@@ -200,6 +201,7 @@ export class PcModeController implements PcKeyHost {
   private setActive(v: boolean): void {
     console.info(`shuntiIME pc mode ${v ? 'on' : 'off'} (preference=${this.preference})`);
     this.active = v;
+    PcTrace.ev('pcMode', `${v} preference=${this.preference}`);  // [PC-TRACE]
     AppStorage.setOrCreate('pcModeActive', v);
     InputLog.recordMode(`pcMode=${v}`);
     this.router?.reset();
@@ -229,6 +231,7 @@ export class PcModeController implements PcKeyHost {
   }
 
   private setSoftState(s: string): void {
+    PcTrace.ev('soft', `${this.softState}->${s}`);  // [PC-TRACE]
     this.softState = s;
     AppStorage.setOrCreate('pcSoftContent', s);
   }
@@ -302,6 +305,7 @@ export class PcModeController implements PcKeyHost {
   // 入力欄に入った。PCモードでソフトキーボードを出さないなら true
   // (KeyboardController はパネルを show しない)
   onInputStart(): boolean {
+    PcTrace.ev('inputStart', `active=${this.active} soft=${this.softState}`);  // [PC-TRACE]
     this.sessionActive = true;
     clearTimeout(this.hideLangBarTimer);
     this.cursor = undefined;
@@ -323,6 +327,7 @@ export class PcModeController implements PcKeyHost {
   }
 
   onInputStop(): void {
+    PcTrace.ev('inputStop', `active=${this.active} soft=${this.softState}`);  // [PC-TRACE]
     console.info(`shuntiIME pc inputStop active=${this.active} soft=${this.softState}`);
     this.sessionActive = false;
     this.router?.reset();
@@ -363,13 +368,17 @@ export class PcModeController implements PcKeyHost {
     if ((AppStorage.get<string>('inputState') ?? InputState.IDLE) === InputState.IDLE) {
       this.anchor = this.cursor;
     }
-    return this.router.onKeyEvent(e);
+    const traceKid = PcTrace.key(e); const traceT0 = Date.now();  // [PC-TRACE]
+    const consumed = this.router.onKeyEvent(e);
+    PcTrace.keyDone(traceKid, consumed, traceT0);  // [PC-TRACE]
+    return consumed;
   }
 
   onCursorContextChange(x: number, y: number, height: number): void {
     // 位置が分からない欄は 0,0,0 を送ってくることがある
     if (x === 0 && y === 0 && height === 0) { return; }
     this.cursor = { x: x, y: y, height: height };
+    PcTrace.ev('cursor', `${x},${y},${height}`);  // [PC-TRACE]
     if (this.active && this.softState === PC_SOFT_CANDIDATE && this.softShown) {
       this.scheduleSync();
     }
@@ -678,6 +687,7 @@ export class PcModeController implements PcKeyHost {
     if (next === mode) { return; }
     // 切り替える前に入力中のものを確定する (Windows の IME をオフにしたときと同じ)
     this.handler?.commitComposition();
+    PcTrace.ev('imeOn', `${mode}->${next}`);  // [PC-TRACE]
     AppStorage.setOrCreate('inputMode', next);
     InputLog.recordMode(`input=${next}`);
     this.scheduleSync();
