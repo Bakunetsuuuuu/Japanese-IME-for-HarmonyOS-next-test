@@ -1,0 +1,76 @@
+// 入力パッド (padability/PadAbility の窓の中身)。Android コンテナの欄に日本語を入れるため、ここで打って送る。
+// 普通の入力欄なので、物理キーボードの PCモード (変換・候補ウィンドウ) がそのまま使える。
+// 送る (Ctrl+Enter・ボタン): 文章を pc/PadOutbox に置いて窓を閉じる -> フォーカスが戻った欄に IME が入れる。
+// やめる (Esc・ボタン): 何も入れずに閉じる
+import common from '@ohos.app.ability.common';
+import { KeyCode } from '@kit.InputKit';
+import { PadOutbox } from '../pc/PadOutbox';
+import { JP_FONT_FAMILY } from '../components/JpFont';
+
+@Entry
+@Component
+struct PadPage {
+  @State text: string = '';
+
+  private context(): common.UIAbilityContext {
+    return getContext(this) as common.UIAbilityContext;
+  }
+
+  private send(): void {
+    if (this.text.length > 0) {
+      PadOutbox.put(this.context().getApplicationContext().filesDir, this.text);
+    }
+    this.close();
+  }
+
+  private close(): void {
+    this.context().terminateSelf().catch((e: Error) => {
+      console.error('shuntiIME pad terminate error', JSON.stringify(e));
+    });
+  }
+
+  build() {
+    Column({ space: 8 }) {
+      Text('Android アプリに送る文章（Ctrl+Enter で送る・Esc でやめる）')
+        .fontFamily(JP_FONT_FAMILY)
+        .fontSize(13)
+        .fontColor($r('sys.color.ohos_id_color_text_secondary'))
+        .width('100%')
+
+      TextArea({ text: this.text, placeholder: 'ここに打つ' })
+        .fontFamily(JP_FONT_FAMILY)
+        .fontSize(18)
+        .layoutWeight(1)
+        .width('100%')
+        .defaultFocus(true)
+        .onChange((v: string) => { this.text = v; })
+        .onKeyEvent((e: KeyEvent) => {
+          if (e.type !== KeyType.Down) { return; }
+          if (e.keyCode === KeyCode.KEYCODE_ENTER && e.getModifierKeyState(['Ctrl'])) {
+            this.send();
+          } else if (e.keyCode === KeyCode.KEYCODE_ESCAPE) {
+            this.close();
+          }
+        })
+
+      Row({ space: 8 }) {
+        Blank()
+        Button('やめる')
+          .fontFamily(JP_FONT_FAMILY)
+          .type(ButtonType.Capsule)
+          .backgroundColor($r('sys.color.ohos_id_color_button_normal'))
+          .fontColor($r('sys.color.ohos_id_color_text_primary'))
+          .onClick(() => { this.close(); })
+        Button('送る')
+          .fontFamily(JP_FONT_FAMILY)
+          .type(ButtonType.Capsule)
+          .onClick(() => { this.send(); })
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .height('100%')
+    .padding(12)
+    .backgroundColor($r('sys.color.ohos_id_color_background'))
+  }
+}

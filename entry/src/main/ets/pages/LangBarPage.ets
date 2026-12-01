@@ -31,6 +31,8 @@ struct LangBarPage {
   @StorageLink('previewInField') @Watch('onIme') previewInField: boolean = false;
   @StorageLink('bunsetsuCurrent') @Watch('onIme') bunsetsuCurrent: number = 0;
   @StorageLink('dictEditMode') @Watch('onDictEdit') dictEditMode: boolean = false;
+  // 今の欄が同期の呼び出しに答えない欄 (Android コンテナの欄) か。入力パッドの ✎ を出す
+  @StorageLink('fieldNoSync') fieldNoSync: boolean = false;
   @State hover: string = '';
 
   private onIme(): void {
@@ -127,6 +129,20 @@ struct LangBarPage {
           .onClick(() => { PcModeController.getInstance().toggleImeOnOff(); })
 
         Blank()
+
+        // 入力パッド (Android コンテナの欄だけ。物理キーが IME に届かないので、パッドで打って送る。pc/PadOutbox)
+        if (this.fieldNoSync) {
+          Text('✎')
+            .fontSize(17)
+            .fontColor(pcTheme(this.isDark).textPrimary)
+            .textAlign(TextAlign.Center)
+            .width(BUTTON_W)
+            .height(BUTTON_H)
+            .borderRadius(4)
+            .backgroundColor(this.buttonBg('pad', false))
+            .onHover((isHover: boolean) => { this.setHover('pad', isHover); })
+            .onClick(() => { PcModeController.getInstance().openPad(); })
+        }
 
         // 仮想キー
         Row() {

@@ -34,6 +34,7 @@ import type { GlideResult } from 'libkkc.so';
 import { SentenceFlow } from './SentenceFlow';
 import { ClipboardPins } from './ClipboardPins';
 import { ClipHistory, ClipItem } from './ClipHistory';
+import { PadOutbox } from '../pc/PadOutbox';
 import { PcModeController } from '../pc/PcModeController';
 import { PcTrace } from '../pc/PcTrace';  // [PC-TRACE]
 import { ClientProbe } from '../pc/ClientProbe';  // [PC-TRACE]
@@ -408,11 +409,13 @@ export class InputHandler {
     const seq = ++this.clientProbeSeq;
     this.clientChecked = false;
     this.clientSlow = false;
+    AppStorage.setOrCreate('fieldNoSync', false);
     const t0 = Date.now();
     const settle = (slow: boolean, why: string): void => {
       if (seq !== this.clientProbeSeq || this.clientChecked) { return; }
       this.clientChecked = true;
       this.clientSlow = slow;
+      AppStorage.setOrCreate('fieldNoSync', slow);   // 言語バーの入力パッドの ✎ を出す (Android コンテナの欄)
       PcTrace.ev('client', `${why} ${Date.now() - t0}ms slow=${slow}`);  // [PC-TRACE]
       if (slow) { console.info(`shuntiIME input field does not answer sync calls (${why}): no preview, async only`); }
       if (slow) { ClientProbe.run(client, () => seq === this.clientProbeSeq && this.inputClient === client); }  // [PC-TRACE]
@@ -2350,6 +2353,23 @@ export class InputHandler {
       AppStorage.setOrCreate('inputMode', InputMode.HIRAGANA);
     }
     this.refreshClipboardPreview();
+    this.deliverPadText(client);
+  }
+
+  // 入力パッド (pages/PadPage) で打って送った文章を、フォーカスが戻ったこの欄に入れる (pc/PadOutbox)。
+  // Android コンテナの欄でも IME からの書き込み (insertText) は届く。欄の準備と行き違わないよう少し待つ
+  private deliverPadText(client: inputMethodEngine.InputClient): void {
+    if (this.imeContext === undefined) { return; }
+    const text = PadOutbox.take(this.imeContext.getApplicationContext().filesDir);
+    if (text.length === 0) { return; }
+    setTimeout(() => {
+      if (this.inputClient !== client) { return; }
+      console.info(`shuntiIME pad text delivered (${text.length} chars)`);
+      PcTrace.ev('pad', `deliver ${text.length} chars`);  // [PC-TRACE]
+      client.insertText(text).catch((e: Error) => {
+        console.error('shuntiIME pad insert error', JSON.stringify(e));
+      });
+    }, 200);
   }
 
   onInputStop(): void {
@@ -2361,6 +2381,7 @@ export class InputHandler {
     this.secureField = false;
     this.clientProbeSeq++;
     this.clientChecked = false;
+    AppStorage.setOrCreate('fieldNoSync', false);
     this.publishPreviewMode();
     this.kbController = undefined;
     this.inputClient = undefined;

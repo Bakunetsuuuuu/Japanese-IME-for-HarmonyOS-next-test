@@ -6,8 +6,8 @@
 // どれが通るかを 1 つずつ試し、結果 (ok / error / timeout) と時間を PcTrace の ev 'probe' に出す。
 // 物理キーは届かず、仮想キーボードの確定は入る。読み取り (返事が要るもの) と書き込みのどちらが通るのかの切り分け用。
 //
-// 書き込み (insertText で「あ」を入れて deleteForward で消す) は欄の中身を変えるので、IME の起動ごとに 1 回だけ
-// (欄を離れて試せなかったときは数えない)。消すのが通らなければ「あ」が残る。1 つ試すごとに同じ欄にいるかを確かめ、
+// 書き込み (insertText で「あ」を入れる。消さない: 返事が戻らない欄でも、欄に残れば届いている) は欄の中身を
+// 変えるので、IME の起動ごとに 1 回だけ (欄を離れて試せなかったときは数えない)。1 つ試すごとに同じ欄にいるかを確かめ、
 // 離れていたら止める (同じ client でも、移った先の欄に届いてしまう)
 //
 // 取り外し: このファイルと、呼び出しの行 (行末に // [PC-TRACE]) を消す (PcTrace.ets の冒頭の手順で一緒に消える)
@@ -34,10 +34,8 @@ export class ClientProbe {
     if (!ClientProbe.wrote) {
       if (!ClientProbe.stillHere(here)) { return; }
       ClientProbe.wrote = true;
+      // 入れるだけで消さない (返事が戻らない欄でも、欄に「あ」が残れば書き込みは届いている)
       await ClientProbe.step('insertText(あ)', () => client.insertText('あ').then((b: boolean) => `${b}`));
-      await ClientProbe.sleep(500);
-      if (!ClientProbe.stillHere(here)) { return; }
-      await ClientProbe.step('deleteForward(1)', () => client.deleteForward(1).then((b: boolean) => `${b}`));
     }
     const reads: string[] = ['getEditorAttribute', 'getForward(5)', 'getBackward(5)', 'getTextIndexAtCursor'];
     for (const name of reads) {

@@ -15,6 +15,7 @@
 import inputMethodEngine from '@ohos.inputMethodEngine';
 import InputMethodExtensionContext from '@ohos.InputMethodExtensionContext';
 import display from '@ohos.display';
+import type { Want } from '@kit.AbilityKit';
 import type { KeyEvent as InputKeyEvent } from '@ohos.multimodalInput.keyEvent';
 import type { InputHandler, KeyboardController } from '../ime/KeyboardController';
 import { InputState, InputMode } from '../ime/KeyboardController';
@@ -673,6 +674,14 @@ export class PcModeController implements PcKeyHost {
   }
 
   // ---------- 言語バーのボタン ----------
+
+  // 入力パッド (padability/PadAbility) を開く。Android コンテナの欄に日本語を入れるため (pc/PadOutbox のコメント)
+  openPad(): void {
+    if (this.context === undefined) { return; }
+    PcTrace.ev('pad', 'open');  // [PC-TRACE]
+    this.context.startAbility({ bundleName: 'com.shunti.japaneseime', abilityName: 'PadAbility' } as Want)
+      .catch((e: Error) => { console.error('shuntiIME open pad error', JSON.stringify(e)); });
+  }
 
   toggleImeOnOff(): void {
     const mode = AppStorage.get<string>('inputMode') ?? InputMode.HIRAGANA;
