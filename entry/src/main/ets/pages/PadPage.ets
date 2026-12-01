@@ -46,7 +46,7 @@ struct PadPage {
         .onChange((v: string) => { this.text = v; })
         .onKeyEvent((e: KeyEvent) => {
           if (e.type !== KeyType.Down) { return; }
-          if (e.keyCode === KeyCode.KEYCODE_ENTER && e.getModifierKeyState(['Ctrl'])) {
+          if (e.keyCode === KeyCode.KEYCODE_ENTER && e.getModifierKeyState?.(['Ctrl']) === true) {
             this.send();
           } else if (e.keyCode === KeyCode.KEYCODE_ESCAPE) {
             this.close();
