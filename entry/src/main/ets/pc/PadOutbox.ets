@@ -11,6 +11,7 @@
 // 送った文章はクリップボードにも残る。
 import pasteboard from '@ohos.pasteboard';
 import util from '@ohos.util';
+import { PcTrace } from './PcTrace';  // [PC-TRACE]
 
 const PAD_MIME: string = 'application/x-shunti-pad';
 // 送ってから欄に戻るまでの上限。これより古い文章は入れない (送ったまま別のことをして、後で関係ない欄に入らないように)
@@ -32,20 +33,41 @@ export class PadOutbox {
     const rec: Record<string, pasteboard.ValueType> = {};
     rec[pasteboard.MIMETYPE_TEXT_PLAIN] = text;   // 1 つ目が既定の種類 (ほかのアプリの貼り付けはこれ)
     rec[PAD_MIME] = buf;
-    return pasteboard.getSystemPasteboard().setData(pasteboard.createData(rec));
+    return pasteboard.getSystemPasteboard().setData(pasteboard.createData(rec)).then(() => {
+      PcTrace.ev('pad', `put ok ${text.length} chars`);  // [PC-TRACE]
+    });
   }
 
   // IME から: パッドから送られたまだ入れていない文章 (MAX_AGE_MS 以内)。無ければ ''
   static take(): Promise<string> {
     return pasteboard.getSystemPasteboard().getData().then((data: pasteboard.PasteData) => {
-      if (data.getRecordCount() === 0) { return ''; }
-      return data.getRecord(0).getData(PAD_MIME).then((v: pasteboard.ValueType) => {
-        if (!(v instanceof ArrayBuffer)) { return ''; }
-        const e = JSON.parse(util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(v))) as PadOutboxEntry;
-        if (typeof e.text !== 'string' || e.t <= PadOutbox.deliveredAt || Date.now() - e.t > MAX_AGE_MS) { return ''; }
-        PadOutbox.deliveredAt = e.t;
-        return e.text;
-      });
-    }).catch((_e: Error) => '');
+      const n = data.getRecordCount();
+      const types = n > 0 ? data.getRecord(0).mimeType : '';
+      PcTrace.ev('pad', `take records=${n} type0=${types} has=${data.hasType(PAD_MIME)}`);  // [PC-TRACE]
+      if (n === 0) { return ''; }
+      const record = data.getRecord(0);
+      // 既定でない種類は getData で読む。読めなければ record.data (種類 -> 中身) も見る
+      return record.getData(PAD_MIME).then((v: pasteboard.ValueType) => v, (e: Error) => {
+        PcTrace.ev('pad', `take getData error ${JSON.stringify(e)}`);  // [PC-TRACE]
+        return record.data[PAD_MIME] as pasteboard.ValueType;
+      }).then((v: pasteboard.ValueType) => PadOutbox.decode(v));
+    }).catch((e: Error) => {
+      PcTrace.ev('pad', `take error ${JSON.stringify(e)}`);  // [PC-TRACE]
+      return '';
+    });
+  }
+
+  private static decode(v: pasteboard.ValueType): string {
+    if (!(v instanceof ArrayBuffer)) {
+      PcTrace.ev('pad', `take no pad data (${typeof v})`);  // [PC-TRACE]
+      return '';
+    }
+    const e = JSON.parse(util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(v))) as PadOutboxEntry;
+    if (typeof e.text !== 'string' || e.t <= PadOutbox.deliveredAt || Date.now() - e.t > MAX_AGE_MS) {
+      PcTrace.ev('pad', `take skip age=${Date.now() - e.t}ms delivered=${e.t <= PadOutbox.deliveredAt}`);  // [PC-TRACE]
+      return '';
+    }
+    PadOutbox.deliveredAt = e.t;
+    return e.text;
   }
 }
