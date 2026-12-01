@@ -145,6 +145,11 @@ export class JapaneseConverter {
     return pending;
   }
 
+  // 打ちかけのローマ字 (InputHandler.reclaimTrailingRomaji が、もう打ちかけがあるかを見る)。
+  getPending(): string {
+    return this.buffer;
+  }
+
   // 読みの末尾に英字のまま出ていたローマ字を、打ちかけのローマ字に戻す
   // (InputHandler.reclaimTrailingRomaji 参照)。
   setPending(romaji: string): void {
