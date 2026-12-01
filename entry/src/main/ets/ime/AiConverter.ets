@@ -489,7 +489,7 @@ export class AiConverter {
     }
     const ctx2 = (context + AiConverter.fSurf).slice(-40);
     const tk = AiConverter.keysFor(target, AiConverter.fKana.length);
-    const cached = AiConverter.cache.get(AiConverter.key(ctx2, tail));
+    const cached = AiConverter.cache.get(AiConverter.key(ctx2, tail, tk));
     const hit = cached === undefined ? undefined : AiConverter.withLearned(ctx2, tail, cached);
     if (hit !== undefined && hit.cands.length > 0) {
       const out = AiConverter.withFrozenAlternatives(hit.cands.map((c: string) => AiConverter.fSurf + c), hit.cands[0]);
@@ -536,8 +536,7 @@ export class AiConverter {
     }
     const ctx2 = (context + AiConverter.fSurf).slice(-40);
     const tk = AiConverter.keysFor(target, AiConverter.fKana.length);
-    const key = AiConverter.key(ctx2, tail);
-    const hit = AiConverter.cache.get(key);
+    const hit = AiConverter.cache.get(AiConverter.key(ctx2, tail, tk));
     if (hit !== undefined && hit.cands.length > 0) {
       PcTrace.conv('hit', tail, 0, hit.cands);  // [PC-TRACE]
       return;
@@ -546,10 +545,7 @@ export class AiConverter {
     const r = tk === undefined ? kkc.convert(ctx2, tail, AiConverter.CANDIDATES)
       : kkc.convert(ctx2, tail, AiConverter.CANDIDATES, tk.keys, tk.spans);
     PcTrace.conv(tk === undefined ? 'sync' : 'sync+keys', tail, Date.now() - traceT0, r.cands);  // [PC-TRACE]
-    if (AiConverter.cache.size > 256) {
-      AiConverter.cache.clear();
-    }
-    AiConverter.cache.set(key, { cands: r.cands, ends: r.ends, lens: r.lens } as KkcResult);
+    AiConverter.remember(ctx2, tail, tk, { cands: r.cands, ends: r.ends, lens: r.lens } as KkcResult);
     AiConverter.request(ctx2, tail, onDone, tk);
   }
 
@@ -689,10 +685,20 @@ export class AiConverter {
   private static wantCb: () => void = () => {};
   private static wantKeys: TypedKeys | undefined = undefined;
 
-  // 覚える鍵は文脈と読みだけ (キーの並びは入れない: 確定のときの changedWords は打鍵を消した後に引くことがある。
-  // 同じ読みで打ち方だけ違う (chi・ti) ことはまれで、英字の語に効く違いは読みに残った英字にも出る)
-  private static key(context: string, kana: string): string {
-    return context + '|' + kana;
+  // 覚える鍵。キーの並びを渡した変換は、読みが同じでも打ちかけのキーで結果が変わる (ぎてゅ + 打ちかけの b で GitHub) ので
+  // キーの並びも鍵に入れる。結果は キーなしの鍵 (文脈と読み) にも置く (remember): 確定のときの changedWords は打鍵を
+  // 消した後に引くことがあり、そのときはキーなしの鍵で引く
+  private static key(context: string, kana: string, tk?: TypedKeys): string {
+    const k = context + '|' + kana;
+    return tk === undefined ? k : k + '|' + tk.keys + '|' + tk.spans.join(',');
+  }
+
+  private static remember(context: string, kana: string, tk: TypedKeys | undefined, r: KkcResult): void {
+    if (AiConverter.cache.size > 256) {
+      AiConverter.cache.clear();
+    }
+    AiConverter.cache.set(AiConverter.key(context, kana, tk), r);
+    if (tk !== undefined) { AiConverter.cache.set(AiConverter.key(context, kana), r); }
   }
 
   // 読み reading (先頭から) のうち、from 文字目から後ろに対応するキーの並び (typedKeys のコメント)。
@@ -716,7 +722,7 @@ export class AiConverter {
 
   // 変換中にまた頼まれたら、終わったあとで最新の 1 つだけを変換する (古い読みの変換を溜めない)
   private static request(context: string, kana: string, onDone: () => void, tk?: TypedKeys): void {
-    AiConverter.wantKey = AiConverter.key(context, kana);
+    AiConverter.wantKey = AiConverter.key(context, kana, tk);
     AiConverter.wantCtx = context;
     AiConverter.wantKana = kana;
     AiConverter.wantKeys = tk;
@@ -881,10 +887,7 @@ export class AiConverter {
         const tt: number[] = kkc.times();
         console.info(`shuntiIME AiConverter ${kana.length}字 全体 ${AiConverter.lastMs}ms = 順番待ち ${r.waitMs.toFixed(0)} + 変換 ${r.runMs.toFixed(0)} + 受け取り ${r.deliverMs.toFixed(0)} [${tt.map((x: number) => x.toFixed(1)).join(' ')}]`);
       }
-      if (AiConverter.cache.size > 256) {
-        AiConverter.cache.clear();
-      }
-      AiConverter.cache.set(key, { cands: r.cands, ends: r.ends, lens: r.lens, paths: r.paths ?? [],
+      AiConverter.remember(ctx, kana, tk, { cands: r.cands, ends: r.ends, lens: r.lens, paths: r.paths ?? [],
         sugg: r.sugg ?? [], suggKinds: r.suggKinds ?? [] } as KkcResult);
       AiConverter.inflight = false;
       if (AiConverter.wantKey !== key) {

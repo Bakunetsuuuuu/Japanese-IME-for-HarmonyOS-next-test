@@ -2436,6 +2436,11 @@ export class InputHandler {
     }
 
     AppStorage.setOrCreate('pendingRomaji', result.pending);
+    // PCモード: 打ちかけのローマ字だけが増えた打鍵でも候補を出し直す。読みは同じでも、変換に渡すキーの並びが変わる
+    // (githu + b で GitHub。AiConverter.keysFor)。キーを渡さない読みなら覚えている結果を使うだけ
+    if (result.committed.length === 0 && this.isPcMode() && (AppStorage.get<string>('composingText') ?? '').length > 0) {
+      this.updateCandidates();
+    }
 
     const composing = AppStorage.get<string>('composingText') ?? '';
     const pending = result.pending;

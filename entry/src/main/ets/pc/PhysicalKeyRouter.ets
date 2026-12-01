@@ -72,6 +72,7 @@ interface Modifiers {
 interface KeyReplay {
   kana: string;
   committedLen: number;
+  pending: string;   // 打ち直した後に残った打ちかけのローマ字
   spans: number[];
 }
 
@@ -575,12 +576,18 @@ export class PhysicalKeyRouter implements PcCompositionHooks {
     return kanaToRomaji(reading);
   }
 
-  // 変換に渡す打ったキーの並び (AiConverter.typedKeys)。読み reading (先頭から) が覚えている打鍵を打ち直した
-  // 読みの頭と合うときだけ、各字がキーの何文字目までで決まったかを付けて返す。合わなければ undefined (キーなしで変換)
+  // 変換に渡す打ったキーの並び (AiConverter.typedKeys)。覚えている打鍵を打ち直した読みと打ちかけが、今の読みと
+  // 打ちかけにぴったり合うときだけ (BackSpace で消した後は覚えている打鍵が余っているので合わない)、読み reading
+  // (今の読みの頭。変換の範囲を縮めていれば短い) の各字がキーの何文字目までで決まったかを付けて返す。
+  // 合わなければ undefined (キーなしで変換)
   typedKeys(reading: string): TypedKeys | undefined {
     if (this.rawKeys.length === 0 || reading.length === 0) { return undefined; }
+    const composing = toHiragana(AppStorage.get<string>('composingText') ?? '');
+    const pending = AppStorage.get<string>('pendingRomaji') ?? '';
     const r = this.replayKeys();
-    if (!toHiragana(r.kana).startsWith(toHiragana(reading))) { return undefined; }
+    const same = (toHiragana(r.kana.slice(0, r.committedLen)) === composing && r.pending === pending)
+      || (toHiragana(r.kana) === composing && pending.length === 0);   // 変換を始めて打ちかけを読みに入れた後
+    if (!same || !composing.startsWith(toHiragana(reading))) { return undefined; }
     return { keys: this.rawKeys, spans: r.spans.slice(0, reading.length) } as TypedKeys;
   }
 
@@ -607,8 +614,9 @@ export class PhysicalKeyRouter implements PcCompositionHooks {
       }
     }
     const committedLen = kana.length;
+    const pending = conv.getPending();
     const p = conv.flushPending();
     add(p === 'n' ? 'ん' : p, this.rawKeys.length);
-    return { kana: kana, committedLen: committedLen, spans: spans } as KeyReplay;
+    return { kana: kana, committedLen: committedLen, pending: pending, spans: spans } as KeyReplay;
   }
 }
