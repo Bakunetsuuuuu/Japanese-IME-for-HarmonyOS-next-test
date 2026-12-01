@@ -11,7 +11,6 @@
 import { InputMode, InputState } from '../ime/KeyboardController';
 import { PcModeController, PC_SOFT_POPUP } from '../pc/PcModeController';
 import { pcTheme, LANGBAR_BODY_W_VP, LANGBAR_BODY_H_VP } from '../pc/PcStyle';
-import { PcTrace } from '../pc/PcTrace';  // [PC-TRACE]
 
 const BUTTON_W = 32;
 const BUTTON_H = 28;
@@ -32,9 +31,6 @@ struct LangBarPage {
   @StorageLink('previewInField') @Watch('onIme') previewInField: boolean = false;
   @StorageLink('bunsetsuCurrent') @Watch('onIme') bunsetsuCurrent: number = 0;
   @StorageLink('dictEditMode') @Watch('onDictEdit') dictEditMode: boolean = false;
-  // 今の欄が同期の呼び出しに答えない欄 (Android コンテナの欄) か。そのときだけ言語バーがフォーカスを取って物理キーを
-  // 受け取れるかを試す (実験。普通の欄では今までどおりフォーカスを取らない)
-  @StorageLink('fieldNoSync') fieldNoSync: boolean = false;
   @State hover: string = '';
 
   private onIme(): void {
@@ -182,11 +178,5 @@ struct LangBarPage {
     .width('100%')
     .height('100%')
     .alignContent(Alignment.Center)
-    .id('pcKeySink')  // [PC-TRACE]
-    .focusable(this.fieldNoSync)  // [PC-TRACE]
-    .onTouch((e: TouchEvent) => { if (this.fieldNoSync && e.type === TouchType.Down) { PcTrace.ev('panelkey', `request ${focusControl.requestFocus('pcKeySink')}`); } })  // [PC-TRACE]
-    .onFocus(() => { PcTrace.ev('panelkey', 'focus'); })  // [PC-TRACE]
-    .onBlur(() => { PcTrace.ev('panelkey', 'blur'); })  // [PC-TRACE]
-    .onKeyEvent((e: KeyEvent) => { PcTrace.ev('panelkey', `${e.type === KeyType.Down ? 'down' : 'up'} ${e.keyCode}`); })  // [PC-TRACE]
   }
 }
