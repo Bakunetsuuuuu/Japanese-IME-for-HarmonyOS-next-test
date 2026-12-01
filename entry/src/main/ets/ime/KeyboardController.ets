@@ -415,7 +415,7 @@ export class InputHandler {
       this.clientSlow = slow;
       PcTrace.ev('client', `${why} ${Date.now() - t0}ms slow=${slow}`);  // [PC-TRACE]
       if (slow) { console.info(`shuntiIME input field does not answer sync calls (${why}): no preview, async only`); }
-      if (slow) { ClientProbe.run(client); }  // [PC-TRACE]
+      if (slow) { ClientProbe.run(client, () => seq === this.clientProbeSeq && this.inputClient === client); }  // [PC-TRACE]
       this.publishPreviewMode();
       if (!slow) { this.syncPreviewText(); }
     };
