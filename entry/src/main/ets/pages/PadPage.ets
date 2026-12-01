@@ -1,6 +1,6 @@
 // 入力パッド (padability/PadAbility の窓の中身)。Android コンテナの欄に日本語を入れるため、ここで打って送る。
 // 普通の入力欄なので、物理キーボードの PCモード (変換・候補ウィンドウ) がそのまま使える。
-// 送る (Ctrl+Enter・ボタン): 文章を pc/PadOutbox に置いて窓を閉じる -> フォーカスが戻った欄に IME が入れる。
+// 送る (Ctrl+Enter・ボタン): 文章を pc/PadOutbox (クリップボード) に置いて窓を閉じる -> フォーカスが戻った欄に IME が入れる。
 // やめる (Esc・ボタン): 何も入れずに閉じる
 import common from '@ohos.app.ability.common';
 import { KeyCode } from '@kit.InputKit';
@@ -17,10 +17,14 @@ struct PadPage {
   }
 
   private send(): void {
-    if (this.text.length > 0) {
-      PadOutbox.put(this.context().getApplicationContext().filesDir, this.text);
+    if (this.text.length === 0) {
+      this.close();
+      return;
     }
-    this.close();
+    // クリップボードに置けてから閉じる (閉じるとフォーカスが元の欄に戻り、IME がそこで取り出す)
+    PadOutbox.put(this.text).catch((e: Error) => {
+      console.error('shuntiIME pad put error', JSON.stringify(e));
+    }).finally(() => { this.close(); });
   }
 
   private close(): void {

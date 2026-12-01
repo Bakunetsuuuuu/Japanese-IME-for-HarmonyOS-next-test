@@ -2359,17 +2359,17 @@ export class InputHandler {
   // 入力パッド (pages/PadPage) で打って送った文章を、フォーカスが戻ったこの欄に入れる (pc/PadOutbox)。
   // Android コンテナの欄でも IME からの書き込み (insertText) は届く。欄の準備と行き違わないよう少し待つ
   private deliverPadText(client: inputMethodEngine.InputClient): void {
-    if (this.imeContext === undefined) { return; }
-    const text = PadOutbox.take(this.imeContext.getApplicationContext().filesDir);
-    if (text.length === 0) { return; }
-    setTimeout(() => {
-      if (this.inputClient !== client) { return; }
-      console.info(`shuntiIME pad text delivered (${text.length} chars)`);
-      PcTrace.ev('pad', `deliver ${text.length} chars`);  // [PC-TRACE]
-      client.insertText(text).catch((e: Error) => {
-        console.error('shuntiIME pad insert error', JSON.stringify(e));
-      });
-    }, 200);
+    PadOutbox.take().then((text: string) => {
+      if (text.length === 0) { return; }
+      setTimeout(() => {
+        if (this.inputClient !== client) { return; }
+        console.info(`shuntiIME pad text delivered (${text.length} chars)`);
+        PcTrace.ev('pad', `deliver ${text.length} chars`);  // [PC-TRACE]
+        client.insertText(text).catch((e: Error) => {
+          console.error('shuntiIME pad insert error', JSON.stringify(e));
+        });
+      }, 200);
+    });
   }
 
   onInputStop(): void {
