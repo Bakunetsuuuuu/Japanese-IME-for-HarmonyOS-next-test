@@ -36,6 +36,7 @@ import { ClipboardPins } from './ClipboardPins';
 import { ClipHistory, ClipItem } from './ClipHistory';
 import { PcModeController } from '../pc/PcModeController';
 import { PcTrace } from '../pc/PcTrace';  // [PC-TRACE]
+import { ClientProbe } from '../pc/ClientProbe';  // [PC-TRACE]
 
 // 英語・中国語のなぞりで入れた語 (cur)、候補の全部 (all)、帯に出しているもの (shown)、語の後ろに付けた字 (英語は空白)
 interface GlideRep {
@@ -414,6 +415,7 @@ export class InputHandler {
       this.clientSlow = slow;
       PcTrace.ev('client', `${why} ${Date.now() - t0}ms slow=${slow}`);  // [PC-TRACE]
       if (slow) { console.info(`shuntiIME input field does not answer sync calls (${why}): no preview, async only`); }
+      if (slow) { ClientProbe.run(client); }  // [PC-TRACE]
       this.publishPreviewMode();
       if (!slow) { this.syncPreviewText(); }
     };
