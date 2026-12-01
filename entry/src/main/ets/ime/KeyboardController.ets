@@ -407,11 +407,13 @@ export class InputHandler {
     const seq = ++this.clientProbeSeq;
     this.clientChecked = false;
     this.clientSlow = false;
+    AppStorage.setOrCreate('fieldNoSync', false);
     const t0 = Date.now();
     const settle = (slow: boolean, why: string): void => {
       if (seq !== this.clientProbeSeq || this.clientChecked) { return; }
       this.clientChecked = true;
       this.clientSlow = slow;
+      AppStorage.setOrCreate('fieldNoSync', slow);   // Android コンテナの欄 (言語バーが物理キーを受け取る実験。LangBarPage)
       PcTrace.ev('client', `${why} ${Date.now() - t0}ms slow=${slow}`);  // [PC-TRACE]
       if (slow) { console.info(`shuntiIME input field does not answer sync calls (${why}): no preview, async only`); }
       this.publishPreviewMode();
@@ -2359,6 +2361,7 @@ export class InputHandler {
     this.secureField = false;
     this.clientProbeSeq++;
     this.clientChecked = false;
+    AppStorage.setOrCreate('fieldNoSync', false);
     this.publishPreviewMode();
     this.kbController = undefined;
     this.inputClient = undefined;
