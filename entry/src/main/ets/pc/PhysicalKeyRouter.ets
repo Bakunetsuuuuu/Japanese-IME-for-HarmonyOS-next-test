@@ -15,6 +15,7 @@
 import type { KeyEvent as InputKeyEvent } from '@ohos.multimodalInput.keyEvent';
 import { KeyCode } from '@kit.InputKit';
 import { InputHandler, InputState, InputMode, PcCompositionHooks } from '../ime/KeyboardController';
+import { TypedKeys } from '../ime/AiConverter';
 import { JapaneseConverter, toKatakana } from '../ime/JapaneseConverter';
 import { KeyMap, toJapaneseInputChar, toFullWidth, toHalfWidthKatakana, toHiragana, kanaToRomaji } from './KeyMap';
 import { CANDIDATE_PAGE_SIZE } from './PcStyle';
@@ -65,6 +66,13 @@ interface Modifiers {
   alt: boolean;
   meta: boolean;
   shift: boolean;
+}
+
+// 覚えている打鍵を打ち直した結果 (PhysicalKeyRouter.replayKeys)
+interface KeyReplay {
+  kana: string;
+  committedLen: number;
+  spans: number[];
 }
 
 export class PhysicalKeyRouter implements PcCompositionHooks {
@@ -560,25 +568,47 @@ export class PhysicalKeyRouter implements PcCompositionHooks {
   // 打ちかけを足した・足さない両方で比べる
   private romajiFor(reading: string): string {
     if (this.rawKeys.length > 0) {
-      const conv = new JapaneseConverter();
-      let kana = '';
-      for (let i = 0; i < this.rawKeys.length; i++) {
-        const c = this.rawKeys[i];
-        if (this.rawAlphaFrom >= 0 && i >= this.rawAlphaFrom) {
-          if (i === this.rawAlphaFrom) {
-            const p = conv.flushPending();
-            kana += p === 'n' ? 'ん' : p;
-          }
-          kana += c;
-        } else {
-          kana += conv.processKey(toJapaneseInputChar(c)).committed;
-        }
-      }
+      const r = this.replayKeys();
       const want = toHiragana(reading);
-      if (toHiragana(kana) === want) { return this.rawKeys; }
-      const p = conv.flushPending();
-      if (toHiragana(kana + (p === 'n' ? 'ん' : p)) === want) { return this.rawKeys; }
+      if (toHiragana(r.kana) === want || toHiragana(r.kana.slice(0, r.committedLen)) === want) { return this.rawKeys; }
     }
     return kanaToRomaji(reading);
+  }
+
+  // 変換に渡す打ったキーの並び (AiConverter.typedKeys)。読み reading (先頭から) が覚えている打鍵を打ち直した
+  // 読みの頭と合うときだけ、各字がキーの何文字目までで決まったかを付けて返す。合わなければ undefined (キーなしで変換)
+  typedKeys(reading: string): TypedKeys | undefined {
+    if (this.rawKeys.length === 0 || reading.length === 0) { return undefined; }
+    const r = this.replayKeys();
+    if (!toHiragana(r.kana).startsWith(toHiragana(reading))) { return undefined; }
+    return { keys: this.rawKeys, spans: r.spans.slice(0, reading.length) } as TypedKeys;
+  }
+
+  // 覚えている打鍵を変換器で打ち直す。kana = 読み (最後の打ちかけも読みにしたもの)、committedLen = 打ちかけを
+  // 足す前の字数、spans[i] = kana の i 文字目がキーの何文字目までで決まったか
+  private replayKeys(): KeyReplay {
+    const conv = new JapaneseConverter();
+    let kana = '';
+    const spans: number[] = [];
+    const add = (t: string, end: number): void => {
+      kana += t;
+      for (let k = 0; k < t.length; k++) { spans.push(end); }
+    };
+    for (let i = 0; i < this.rawKeys.length; i++) {
+      const c = this.rawKeys[i];
+      if (this.rawAlphaFrom >= 0 && i >= this.rawAlphaFrom) {
+        if (i === this.rawAlphaFrom) {
+          const p = conv.flushPending();
+          add(p === 'n' ? 'ん' : p, i);
+        }
+        add(c, i + 1);
+      } else {
+        add(conv.processKey(toJapaneseInputChar(c)).committed, i + 1);
+      }
+    }
+    const committedLen = kana.length;
+    const p = conv.flushPending();
+    add(p === 'n' ? 'ん' : p, this.rawKeys.length);
+    return { kana: kana, committedLen: committedLen, spans: spans } as KeyReplay;
   }
 }

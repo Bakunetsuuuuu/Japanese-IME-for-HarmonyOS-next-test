@@ -28,7 +28,7 @@ import { NumberFormatter } from './NumberFormatter';
 import { bracketVariants } from './Brackets';
 import { EmojiSuggest } from './EmojiSuggest';
 import { AppMaintenance } from './AppMaintenance';
-import { AiConverter } from './AiConverter';
+import { AiConverter, TypedKeys } from './AiConverter';
 import { Pos } from './Pos';
 import type { GlideResult } from 'libkkc.so';
 import { SentenceFlow } from './SentenceFlow';
@@ -78,6 +78,8 @@ export interface PcCompositionHooks {
   // 読み reading を打ったキーの英字 (打ったとおり・全部小文字・全部大文字・それぞれの全角)。
   // 英字を含まない打ち方なら []
   alphaVariants(reading: string): string[];
+  // 読み reading (先頭から) を打ったキーの並び。打鍵から今の読みを作り直せなければ undefined (AiConverter.typedKeys)
+  typedKeys(reading: string): TypedKeys | undefined;
 }
 
 interface HostEditOp {
@@ -4650,6 +4652,9 @@ export class InputHandler {
 
   setPcCompositionHooks(hooks: PcCompositionHooks): void {
     this.pcHooks = hooks;
+    // 変換に打ったキーの並びを渡す (英字の打ち分け・mid2)。PCモードのときだけ (ソフトキーボードは打鍵を覚えていない)
+    AiConverter.typedKeys = (reading: string): TypedKeys | undefined =>
+      this.isPcMode() ? hooks.typedKeys(reading) : undefined;
   }
 
   // text は読み reading の英字の候補 (打ったキーそのもの) か。確定しても学習しない

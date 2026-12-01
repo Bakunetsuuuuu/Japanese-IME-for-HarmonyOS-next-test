@@ -13,6 +13,13 @@ import type { UserPosEntry } from './ConjugationEngine';
 import { KanaKanjiConverter } from './KanaKanjiConverter';
 import { Pos, PosWord } from './Pos';
 
+// 打ったキーの並び (PCモードの物理キーボードだけ)。keys = 打ったとおりの英字・記号、spans[i] = 読みの i 文字目が
+// キーの何文字目までで決まったか (spans の長さ = 読みの字数)。エンジンの英字の打ち分けはこれが無いと動かない
+export interface TypedKeys {
+  keys: string;
+  spans: number[];
+}
+
 // 長い入力で固定した前の方の 1 か所 (読みと、選び直せる候補。cands[0] が今の表記)
 interface FrozenChunk {
   kana: string;
@@ -21,6 +28,9 @@ interface FrozenChunk {
 
 export class AiConverter {
   private static ready: boolean = false;
+  // 読み (先頭から) に対応する打ったキーの並びを返す口。PCモードのときだけ InputHandler が置く (pc/PhysicalKeyRouter)。
+  // 打鍵から今の読みを作り直せないとき (途中を消した・前の方だけ確定した) は undefined で、今までどおりキーなしで変換する
+  static typedKeys: ((reading: string) => TypedKeys | undefined) | undefined = undefined;
   private static loading: boolean = false;
   private static failed: boolean = false;
   static lastMs: number = 0;
@@ -152,7 +162,8 @@ export class AiConverter {
     if (!AiConverter.ready || kana.length === 0) {
       return { cands: [], ends: [], lens: [], waitMs: 0, runMs: 0, deliverMs: 0 } as KkcResult;
     }
-    const r = kkc.convert(context, kana, max);
+    const tk = AiConverter.keysFor(kana, 0);
+    const r = tk === undefined ? kkc.convert(context, kana, max) : kkc.convert(context, kana, max, tk.keys, tk.spans);
     return { cands: r.cands, ends: r.ends, lens: r.lens, waitMs: 0, runMs: 0, deliverMs: 0 } as KkcResult;
   }
 
@@ -477,6 +488,7 @@ export class AiConverter {
       return [AiConverter.fSurf];
     }
     const ctx2 = (context + AiConverter.fSurf).slice(-40);
+    const tk = AiConverter.keysFor(target, AiConverter.fKana.length);
     const cached = AiConverter.cache.get(AiConverter.key(ctx2, tail));
     const hit = cached === undefined ? undefined : AiConverter.withLearned(ctx2, tail, cached);
     if (hit !== undefined && hit.cands.length > 0) {
@@ -490,7 +502,7 @@ export class AiConverter {
     }
     // 変換できなかった読み (長すぎるなど) は空の結果が残っている。頼み直すと届くたびに頼み直して回り続ける
     if (hit === undefined) {
-      AiConverter.request(ctx2, tail, onDone);
+      AiConverter.request(ctx2, tail, onDone, tk);
     }
     // 結果が届くまでは、前回の候補に新しく打ったかなをつないで出す (かなに戻ったり、候補の帯が縮んだりしない)
     if (AiConverter.lastTarget.length > 0 && target.startsWith(AiConverter.lastTarget) && AiConverter.lastCands.length > 0) {
@@ -523,6 +535,7 @@ export class AiConverter {
       return;
     }
     const ctx2 = (context + AiConverter.fSurf).slice(-40);
+    const tk = AiConverter.keysFor(target, AiConverter.fKana.length);
     const key = AiConverter.key(ctx2, tail);
     const hit = AiConverter.cache.get(key);
     if (hit !== undefined && hit.cands.length > 0) {
@@ -530,13 +543,14 @@ export class AiConverter {
       return;
     }
     const traceT0 = Date.now();  // [PC-TRACE]
-    const r = kkc.convert(ctx2, tail, AiConverter.CANDIDATES);
-    PcTrace.conv('sync', tail, Date.now() - traceT0, r.cands);  // [PC-TRACE]
+    const r = tk === undefined ? kkc.convert(ctx2, tail, AiConverter.CANDIDATES)
+      : kkc.convert(ctx2, tail, AiConverter.CANDIDATES, tk.keys, tk.spans);
+    PcTrace.conv(tk === undefined ? 'sync' : 'sync+keys', tail, Date.now() - traceT0, r.cands);  // [PC-TRACE]
     if (AiConverter.cache.size > 256) {
       AiConverter.cache.clear();
     }
     AiConverter.cache.set(key, { cands: r.cands, ends: r.ends, lens: r.lens } as KkcResult);
-    AiConverter.request(ctx2, tail, onDone);
+    AiConverter.request(ctx2, tail, onDone, tk);
   }
 
   // オート確定のとき: 固定した読みと表記 (呼ぶ側がこれを入力欄に確定して、残りだけを入力中に残す)
@@ -673,16 +687,33 @@ export class AiConverter {
   private static wantCtx: string = '';
   private static wantKana: string = '';
   private static wantCb: () => void = () => {};
+  private static wantKeys: TypedKeys | undefined = undefined;
 
+  // 覚える鍵は文脈と読みだけ (キーの並びは入れない: 確定のときの changedWords は打鍵を消した後に引くことがある。
+  // 同じ読みで打ち方だけ違う (chi・ti) ことはまれで、英字の語に効く違いは読みに残った英字にも出る)
   private static key(context: string, kana: string): string {
     return context + '|' + kana;
   }
 
+  // 読み reading (先頭から) のうち、from 文字目から後ろに対応するキーの並び (typedKeys のコメント)。
+  // 前の方を固定して後ろだけ変換するときは、固定した分のキーを除いて位置をずらす
+  private static keysFor(reading: string, from: number): TypedKeys | undefined {
+    const f = AiConverter.typedKeys;
+    if (f === undefined || from >= reading.length) { return undefined; }
+    const tk = f(reading);
+    if (tk === undefined || tk.spans.length !== reading.length) { return undefined; }
+    const base = from > 0 ? tk.spans[from - 1] : 0;
+    const end = tk.spans[reading.length - 1];
+    if (end <= base) { return undefined; }
+    return { keys: tk.keys.slice(base, end), spans: tk.spans.slice(from).map((e: number) => e - base) } as TypedKeys;
+  }
+
   // 変換中にまた頼まれたら、終わったあとで最新の 1 つだけを変換する (古い読みの変換を溜めない)
-  private static request(context: string, kana: string, onDone: () => void): void {
+  private static request(context: string, kana: string, onDone: () => void, tk?: TypedKeys): void {
     AiConverter.wantKey = AiConverter.key(context, kana);
     AiConverter.wantCtx = context;
     AiConverter.wantKana = kana;
+    AiConverter.wantKeys = tk;
     AiConverter.wantCb = onDone;
     if (!AiConverter.inflight) {
       AiConverter.run();
@@ -831,12 +862,15 @@ export class AiConverter {
     const key = AiConverter.wantKey;
     const ctx = AiConverter.wantCtx;
     const kana = AiConverter.wantKana;
+    const tk = AiConverter.wantKeys;
     const cb = AiConverter.wantCb;
     const t0 = Date.now();
-    kkc.convertAsync(ctx, kana, AiConverter.CANDIDATES).then((r: KkcResult) => {
+    const job = tk === undefined ? kkc.convertAsync(ctx, kana, AiConverter.CANDIDATES)
+      : kkc.convertAsync(ctx, kana, AiConverter.CANDIDATES, tk.keys, tk.spans);
+    job.then((r: KkcResult) => {
       AiConverter.lastMs = Date.now() - t0;
       AiConverter.lastRunMs = r.runMs;
-      PcTrace.conv('async', kana, AiConverter.lastMs, r.cands);  // [PC-TRACE]
+      PcTrace.conv(tk === undefined ? 'async' : 'async+keys', kana, AiConverter.lastMs, r.cands);  // [PC-TRACE]
       if (DEBUG_INPUT_LOG) {   // 変換 1 回の時間の内訳 (開発版のログだけ)
         const tt: number[] = kkc.times();
         console.info(`shuntiIME AiConverter ${kana.length}字 全体 ${AiConverter.lastMs}ms = 順番待ち ${r.waitMs.toFixed(0)} + 変換 ${r.runMs.toFixed(0)} + 受け取り ${r.deliverMs.toFixed(0)} [${tt.map((x: number) => x.toFixed(1)).join(' ')}]`);
