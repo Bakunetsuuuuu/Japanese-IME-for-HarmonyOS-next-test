@@ -7,6 +7,7 @@ import pasteboard from '@ohos.pasteboard';
 import image from '@ohos.multimedia.image';
 import vibrator from '@ohos.vibrator';
 import bundleManager from '@ohos.bundle.bundleManager';
+import type { KeyEvent as InputKeyEvent } from '@ohos.multimodalInput.keyEvent';
 
 import { JapaneseConverter, toKatakana, toHalfKatakana } from './JapaneseConverter';
 import { KanaKanjiConverter } from './KanaKanjiConverter';
@@ -33,6 +34,7 @@ import type { GlideResult } from 'libkkc.so';
 import { SentenceFlow } from './SentenceFlow';
 import { ClipboardPins } from './ClipboardPins';
 import { ClipHistory, ClipItem } from './ClipHistory';
+import { PcModeController } from '../pc/PcModeController';
 
 // 英語・中国語のなぞりで入れた語 (cur)、候補の全部 (all)、帯に出しているもの (shown)、語の後ろに付けた字 (英語は空白)
 interface GlideRep {
@@ -67,6 +69,14 @@ interface ComposeAlignment {
 // 詳しい設計意図は hostUndoStack のフィールドコメント参照。
 interface InsertTextOptions {
   raw: boolean;
+}
+
+// PCモード (pc/PhysicalKeyRouter) から、変換候補に足す英字の候補をもらう口。
+// 打ったキーそのものを覚えているのは物理キーの側なので、こちらからは読みを渡して聞く
+export interface PcCompositionHooks {
+  // 読み reading を打ったキーの英字 (打ったとおり・全部小文字・全部大文字・それぞれの全角)。
+  // 英字を含まない打ち方なら []
+  alphaVariants(reading: string): string[];
 }
 
 interface HostEditOp {
@@ -2261,6 +2271,7 @@ export class InputHandler {
     AppStorage.setOrCreate('selectedCandidateIndex', 0);
     AppStorage.setOrCreate('inputState', InputState.IDLE);
     AppStorage.setOrCreate('keyboardSubMode', 'kana');
+    this.resetCaretAndAlpha();
     this.insertedBuffer = [];
     this.composingUndoStack = [];
     // 新しい入力欄 = 別のドキュメント/別のアプリの可能性があるので、hostCursor
@@ -2288,6 +2299,7 @@ export class InputHandler {
     this.kbController = undefined;
     this.inputClient = undefined;
     this.converter.reset();
+    this.resetCaretAndAlpha();
     this.insertedBuffer = [];
     this.composingUndoStack = [];
     this.hostUndoStack = [];
@@ -2352,9 +2364,9 @@ export class InputHandler {
       const kana = mode === InputMode.KATAKANA
         ? toKatakana(result.committed)
         : result.committed;
-      const current = AppStorage.get<string>('composingText') ?? '';
-      AppStorage.setOrCreate('composingText', current + kana);
-      this.conversionEnd = (current + kana).length;   // appendRaw・handleDirectKana と同じ (2000 + en で「えん」が範囲の外に残った)
+      // 読みのカーソルの位置に入れる (PCモードで読みの途中にカーソルがあるとき。普段は末尾)
+      this.insertAtCaret(kana);
+      this.conversionEnd = (AppStorage.get<string>('composingText') ?? '').length;   // appendRaw・handleDirectKana と同じ (2000 + en で「えん」が範囲の外に残った)
       AppStorage.setOrCreate('convEnd', this.conversionEnd);
       this.updateCandidates();
     }
@@ -2371,6 +2383,7 @@ export class InputHandler {
   }
 
   handleSpaceKey(): void {
+    this.settleCaret();
     const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
     let composing = AppStorage.get<string>('composingText') ?? '';
     if (state !== InputState.SELECTING) {
@@ -2406,7 +2419,8 @@ export class InputHandler {
     }
 
     // 空白キーの「変換」は「文節」に (ユーザー 2026-11-05。フリックは前から、QWERTY も同じに): 入力中は文節に分ける
-    if (state === InputState.COMPOSING && composing.length >= 2) {
+    // PCモードは Windows の IME と同じく、まず全体を変換して候補ウィンドウを出す (文節ごとの選び直しは変換中の ←→ で。pc/PhysicalKeyRouter)
+    if (state === InputState.COMPOSING && composing.length >= 2 && !this.isPcMode()) {
       this.handleBunsetsu();
       return;
     }
@@ -2418,12 +2432,19 @@ export class InputHandler {
       if (bi >= bc.length) { bi = 0; }
       AppStorage.setOrCreate('selectedCandidateIndex', bi);
       this.bChosen[this.bCur] = bc[bi];
-      AppStorage.setOrCreate('bunsetsuTexts', this.bChosen.slice());
+      this.publishBunsetsuTexts();
       return;
     }
     if (state === InputState.COMPOSING) {
       // 候補は打っている間と同じ一覧 (AI 変換)。以前はここだけ旧エンジンで引き直していた
-      this.updateCandidates();
+      // PCモードは、裏の変換を待たずにこの場で変換し、後回しにしていた候補も足す
+      // (fullConversionNow 参照)。
+      this.fullConversionNow = this.isPcMode();
+      try {
+        this.updateCandidates();
+      } finally {
+        this.fullConversionNow = false;
+      }
       AppStorage.setOrCreate('selectedCandidateIndex', 0);
       AppStorage.setOrCreate('inputState', InputState.SELECTING);
       return;
@@ -2527,6 +2548,7 @@ export class InputHandler {
 
     if (state === InputState.SELECTING) {
       InputLog.recordDeleteChar('', InputState.SELECTING);
+      this.clearFixedConversion();
       AppStorage.setOrCreate('candidates', [] as string[]);
       AppStorage.setOrCreate('inputState', InputState.COMPOSING);
       return;
@@ -2540,13 +2562,17 @@ export class InputHandler {
         InputLog.recordDeleteChar(pending.slice(-1), 'COMPOSING_ROMAJI');
       } else {
         const composing = AppStorage.get<string>('composingText') ?? '';
-        if (composing.length > 0) {
-          const ch = composing.slice(-1);
+        const at = this.caretIndex(composing);
+        if (at > 0) {
+          const ch = composing.charAt(at - 1);
           this.composingUndoStack.push(ch);
-          AppStorage.setOrCreate('composingText', composing.slice(0, -1));
+          this.removeFromComposing(at - 1);
+          if (this.caret >= 0) { this.setCaret(at - 1); }
           InputLog.recordDeleteChar(ch, InputState.COMPOSING);
         }
       }
+      this.reclaimTrailingRomaji();
+      this.resetConversionRangeForPc();
 
       const composing = AppStorage.get<string>('composingText') ?? '';
       const newPending = AppStorage.get<string>('pendingRomaji') ?? '';
@@ -2554,6 +2580,31 @@ export class InputHandler {
         AppStorage.setOrCreate('inputState', InputState.IDLE);
       }
       this.updateCandidates();
+    }
+  }
+
+  // BackSpace で、読みの末尾に英字のまま出ていたローマ字まで戻ったら、それを打ちかけの
+  // ローマ字に戻す。ローマ字の表に当てはまらない組み合わせ (tk) を打つと、前の t は
+  // 英字のまま読みへ押し出され、k だけが打ちかけとして残る。k を消しても t は読みの
+  // 普通の字なので、続けて a を打つと「たあ」ではなく「tあ」になっていた。
+  // Windows の IME と同じく、打ちかけに戻して続きのかなとくっつける (tk → ⌫ → a で「た」)。
+  // 戻すのは、続けて打てば表のどれかになる綴り (sh・ch・t など) の最も長い末尾だけ
+  private reclaimTrailingRomaji(): void {
+    if (this.converter.getPending().length > 0) { return; }
+    // 読みの途中にカーソルがあるとき・英字入力の部分 (Shift で打った英字) は戻さない
+    if (this.caret >= 0 || this.alphaFrom >= 0) { return; }
+    const composing = AppStorage.get<string>('composingText') ?? '';
+    const m = /[a-z]{1,4}$/.exec(composing);
+    if (m === null) { return; }
+    const run = m[0];
+    for (let len = run.length; len >= 1; len--) {
+      const tail = run.slice(-len);
+      if (JapaneseConverter.isRomajiPrefix(tail)) {
+        this.converter.setPending(tail);
+        AppStorage.setOrCreate('composingText', composing.slice(0, -len));
+        AppStorage.setOrCreate('pendingRomaji', tail);
+        return;
+      }
     }
   }
 
@@ -2618,6 +2669,7 @@ export class InputHandler {
   }
 
   commitRaw(): void {
+    this.settleCaret();
     const composing = AppStorage.get<string>('composingText') ?? '';
     const pending = this.flushPendingKana();
     const all = composing + pending;
@@ -2695,7 +2747,9 @@ export class InputHandler {
       // recordChoice(かいし→会社) would teach a wrong reading. Skip the learn;
       // completion personalisation instead flows from full-word commits (typing
       // かいしゃ→会社 correctly teaches かいしゃ, which then completes かいし).
-      if (!this.isNonLearningCandidate(reading, text)) {
+      // F6〜F10 で作った候補 (PCモード) も学習しない。
+      if (this.fixedConversion.length === 0 && !this.isAlphaVariant(reading, text)
+          && !this.isNonLearningCandidate(reading, text)) {
         this.learnCommit(reading, text);
         this.saveLearning();
         this.observeUnknownWord(reading, text);
@@ -2817,7 +2871,8 @@ export class InputHandler {
       const tail = parts[1];
       InputLog.recordCommit(reading, chosen, idx, candidates.length, candidates, 'key',
         [] as string[]);
-      if (!this.isNonLearningCandidate(reading, chosen)) {
+      if (this.fixedConversion.length === 0 && !this.isAlphaVariant(reading, chosen)
+          && !this.isNonLearningCandidate(reading, chosen)) {
         this.learnCommit(reading, chosen);
         this.saveLearning();
         this.observeUnknownWord(reading, chosen);
@@ -2854,6 +2909,7 @@ export class InputHandler {
   }
 
   private commitPending(): void {
+    this.settleCaret();
     const composing = AppStorage.get<string>('composingText') ?? '';
     const pending = this.flushPendingKana();
     const all = composing + pending;
@@ -2893,6 +2949,8 @@ export class InputHandler {
   // resetComposition と違って composingText を空にせず、変換範囲も残りの
   // 長さに張り直してから候補を出し直す。
   private continueWithTail(tail: string): void {
+    this.clearFixedConversion();
+    this.resetCaretAndAlpha();
     this.converter.reset();
     this.bSegs = [];
     this.bChosen = [];
@@ -2914,6 +2972,8 @@ export class InputHandler {
     // 入力欄に残っているプレビューを必ず消す。insertText を経ない経路
     // (取消・欄の切り替えなど) でもここを通るので、消し忘れの受け皿になる。
     this.cancelPreviewText();
+    this.clearFixedConversion();
+    this.resetCaretAndAlpha();
     this.converter.reset();
     this.bSegs = [];
     this.bChosen = [];
@@ -3581,8 +3641,7 @@ export class InputHandler {
   // composing を変える経路すべてがここを通る。
   private syncPreviewText(): void {
     if (!this.previewSupported || !this.composingInField) { return; }
-    const text = (AppStorage.get<string>('composingText') ?? '')
-      + (AppStorage.get<string>('pendingRomaji') ?? '');
+    const text = this.previewTextForState();
     if (text.length === 0) {
       this.cancelPreviewText();
       return;
@@ -3669,6 +3728,12 @@ export class InputHandler {
       AppStorage.setOrCreate('suggestList', [] as string[]);
       AppStorage.setOrCreate('suggestPending', [] as string[]);
     }
+    // F6〜F10 の候補を出している間は、裏から届いた変換で置き換えない
+    // (presentFixedConversion 参照)。
+    if (this.fixedConversion.length > 0
+        && (AppStorage.get<string>('inputState') ?? InputState.IDLE) === InputState.SELECTING) {
+      return;
+    }
     if (!DEBUG_INPUT_LOG) {
       this.updateCandidatesInner();
       return;
@@ -3724,7 +3789,11 @@ export class InputHandler {
     const now = Date.now();
     const typingFast = now - this.lastKeystrokeAt < ENRICH_DELAY_MS;
     if (!this.enrichRun) { this.lastKeystrokeAt = now; }
-    const skipExtras = typingFast && !this.enrichRun && target.length >= EXTRAS_MIN_KANA;
+    // PCモードで変換中 (または変換キーを押したところ) は、選ぶための一覧なので
+    // 仮の候補・おまけ抜きの候補を出さない (fullConversionNow 参照)
+    const pcConverting = this.isPcMode() && (this.fullConversionNow
+      || (AppStorage.get<string>('inputState') ?? InputState.IDLE) === InputState.SELECTING);
+    const skipExtras = typingFast && !this.enrichRun && !pcConverting && target.length >= EXTRAS_MIN_KANA;
     clearTimeout(this.enrichTimer);
     this.enrichPending = false;
     const fullKatakana = KanaKanjiConverter.toKatakana(target);
@@ -3732,6 +3801,11 @@ export class InputHandler {
     // 届くまでは前回の候補に新しく打ったかなをつないで出す (AiConverter.candidates)。読み込みが済むまでは読みのまま
     const aiMode = AiConverter.isReady();
     let aiCands: string[] = [];
+    if (aiMode && pcConverting) {
+      AiConverter.ensureFresh(KanaKanjiConverter.recentContext(), target, () => {
+        if (this.conversionTarget() === target) { this.onConversionDone(); }
+      });
+    }
     if (aiMode) {
       aiCands = AiConverter.candidates(KanaKanjiConverter.recentContext(), target, () => {
         if (this.conversionTarget() === target) { this.onConversionDone(); }
@@ -3897,8 +3971,30 @@ export class InputHandler {
       shown.splice(kanaAt, 1);
       shown.splice(4, 0, target);
     }
+    // PCモード: 英字の候補 (打ったとおり・小文字・大文字・全角) を最後尾に。読みが丸ごと
+    // 英字入力 (頭を大文字で打った) なら、英字の候補だけにする
+    if (this.isPcMode() && this.pcHooks !== undefined) {
+      const alpha = this.pcHooks.alphaVariants(target);
+      if (this.alphaFrom === 0 && alpha.length > 0) {
+        shown = alpha;
+      } else {
+        for (const a of alpha) {
+          if (shown.indexOf(a) < 0) { shown.push(a); }
+        }
+      }
+    }
+    // PCモードの変換中に一覧が出し直された (裏の変換が後から届いた・範囲を変えた) ときは、
+    // 選んでいた候補を選んだままにする (1 位に戻ると、Space で選んだのに確定で別の候補が入る)
+    let keepSel = 0;
+    if (pcConverting) {
+      const prevCands = AppStorage.get<string[]>('candidates') ?? [];
+      const prevSel = AppStorage.get<number>('selectedCandidateIndex') ?? 0;
+      if (prevSel > 0 && prevSel < prevCands.length) {
+        keepSel = Math.max(0, shown.indexOf(prevCands[prevSel]));
+      }
+    }
     AppStorage.setOrCreate('candidates', shown);
-    AppStorage.setOrCreate('selectedCandidateIndex', 0);
+    AppStorage.setOrCreate('selectedCandidateIndex', keepSel);
     if (DEBUG_INPUT_LOG) {
       promo.forEach((mark: string, c: string) => {
         const o = origin.get(c);
@@ -4101,6 +4197,7 @@ export class InputHandler {
 
   // Enter bunsetsu mode: segment composing text and show first segment's candidates
   handleBunsetsu(): void {
+    this.settleCaret();
     const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
     if (state !== InputState.COMPOSING) { return; }
     this.appendPendingRomaji();
@@ -4242,12 +4339,7 @@ export class InputHandler {
   }
 
   private updateBunsetsuStorage(): void {
-    const segTexts: string[] = this.bChosen.map((ch: string, i: number) =>
-      i === this.bCur ? `[${ch}]` : ch
-    );
-    AppStorage.setOrCreate('bunsetsuTexts', this.bChosen as string[]);
-    AppStorage.setOrCreate('bunsetsuRaw', this.bSegs as string[]);
-    AppStorage.setOrCreate('bunsetsuCurrent', this.bCur);
+    this.publishBunsetsuTexts();
     const seg = this.bSegs[this.bCur];
     const cands = SuppressedCandidates.filter(seg, this.bunsetsuCandidates(this.bCur));
     AppStorage.setOrCreate('candidates', cands);
@@ -4445,6 +4537,344 @@ export class InputHandler {
   hideKeyboard(): void {
     this.kbController?.hide();
   }
+
+  // ---------- PCモード (物理キーボード) の入口 ----------
+  // pc/PhysicalKeyRouter が物理キーをここへ振り分ける。どれも既存の状態
+  // (inputState・candidates…) をそのまま動かすだけで、変換の仕組みは
+  // ソフトキーボードと共通。
+
+  // F6〜F10 で作った候補を出している間の印 (その文字列)。空なら無し。
+  // 裏の AI 変換が後から届いて候補を置き換えないようにする (updateCandidates)
+  // のと、確定しても学習しない (読み → ローマ字 を覚えると次の変換を壊す) ため。
+  private fixedConversion: string = '';
+
+  // PCモードで変換キーを押した瞬間の updateCandidates の間だけ立てる。
+  // 立っている間 (と、PCモードで変換中の間) は、裏の AI 変換を待たずにこの場で
+  // 変換し (AiConverter.ensureFresh)、打っている間は後回しにしている「おまけ」の
+  // 候補も省かない。物理キーボードは 打つ → 変換 → 確定 が速く、待たずに確定すると
+  // 「前回の 1 位 + 新しく打ったかな」の仮の候補が入ってしまうため。
+  private fullConversionNow: boolean = false;
+
+  private clearFixedConversion(): void {
+    this.fixedConversion = '';
+  }
+
+  private isPcMode(): boolean {
+    return AppStorage.get<boolean>('pcModeActive') ?? false;
+  }
+
+  // ---- 読みの中のカーソル・英字入力 (PCモード) ----
+
+  // 読みの中のカーソルの位置 (composingText の何文字目の前か)。-1 = 末尾 (ふつう)。
+  // 打ちかけのローマ字 (pendingRomaji) はカーソルの位置に出る
+  private caret: number = -1;
+  // composingText のこの位置から後ろは英字入力 (Shift で大文字を打ったところから。
+  // ローマ字にせず打ったとおりに入れる)。-1 = 英字入力なし。0 なら読みが丸ごと英字
+  private alphaFrom: number = -1;
+  private pcHooks: PcCompositionHooks | undefined = undefined;
+
+  setPcCompositionHooks(hooks: PcCompositionHooks): void {
+    this.pcHooks = hooks;
+  }
+
+  // text は読み reading の英字の候補 (打ったキーそのもの) か。確定しても学習しない
+  // (読み → ローマ字 を覚えると、次から変換の 1 位にローマ字が出てしまう。F9・F10 と同じ)
+  private isAlphaVariant(reading: string, text: string): boolean {
+    if (!this.isPcMode() || this.pcHooks === undefined) { return false; }
+    return this.pcHooks.alphaVariants(reading).indexOf(text) >= 0;
+  }
+
+  private resetCaretAndAlpha(): void {
+    this.caret = -1;
+    this.alphaFrom = -1;
+    AppStorage.setOrCreate('composingCaret', -1);
+  }
+
+  private caretIndex(composing: string): number {
+    return this.caret < 0 ? composing.length : Math.min(this.caret, composing.length);
+  }
+
+  private setCaret(index: number): void {
+    const composing = AppStorage.get<string>('composingText') ?? '';
+    this.caret = (index < 0 || index >= composing.length) ? -1 : index;
+    AppStorage.setOrCreate('composingCaret', this.caret);
+  }
+
+  // 読みのカーソルの位置に text を入れる (カーソルはその後ろへ)
+  private insertAtCaret(text: string): void {
+    const composing = AppStorage.get<string>('composingText') ?? '';
+    const at = this.caretIndex(composing);
+    AppStorage.setOrCreate('composingText', composing.slice(0, at) + text + composing.slice(at));
+    if (this.alphaFrom >= 0 && at < this.alphaFrom) { this.alphaFrom += text.length; }
+    if (this.caret >= 0) {
+      this.caret = at + text.length;
+      AppStorage.setOrCreate('composingCaret', this.caret);
+    }
+  }
+
+  // 読みの index 文字目を消す (英字入力の始まりも合わせてずらす)
+  private removeFromComposing(index: number): void {
+    const composing = AppStorage.get<string>('composingText') ?? '';
+    const next = composing.slice(0, index) + composing.slice(index + 1);
+    AppStorage.setOrCreate('composingText', next);
+    if (this.alphaFrom >= 0 && index < this.alphaFrom) { this.alphaFrom -= 1; }
+    if (this.alphaFrom >= next.length) { this.alphaFrom = -1; }
+  }
+
+  // 読み + 打ちかけのローマ字 (カーソルの位置に)。入力欄・候補ウィンドウに出す文字列
+  readingWithPending(): string {
+    const composing = AppStorage.get<string>('composingText') ?? '';
+    const pending = AppStorage.get<string>('pendingRomaji') ?? '';
+    const at = this.caretIndex(composing);
+    return composing.slice(0, at) + pending + composing.slice(at);
+  }
+
+  // 打ちかけのローマ字をカーソルの位置に読みとして入れる (カーソルを動かす前・変換の前)
+  private flushPendingAtCaret(): void {
+    const pending = this.flushPendingKana();
+    AppStorage.setOrCreate('pendingRomaji', '');
+    if (pending.length === 0) { return; }
+    this.insertAtCaret(pending);
+  }
+
+  // カーソルを末尾に戻し、打ちかけのローマ字を読みに入れる。変換・確定など読み全体を扱う前に
+  // 呼ぶ (カーソルが途中にあるまま末尾に足す処理を通ると、ローマ字が違う位置に入る)
+  settleCaret(): void {
+    if (this.caret < 0) { return; }
+    this.flushPendingAtCaret();
+    this.setCaret(-1);
+  }
+
+  isCaretInside(): boolean {
+    return this.caret >= 0;
+  }
+
+  // ← → Home End: 読みの中でカーソルを動かす (Windows の IME と同じ)
+  moveCaret(delta: number): void {
+    const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
+    if (state !== InputState.COMPOSING) { return; }
+    this.flushPendingAtCaret();
+    const composing = AppStorage.get<string>('composingText') ?? '';
+    const at = this.caretIndex(composing);
+    this.setCaret(Math.max(0, Math.min(composing.length, at + delta)));
+    this.updateCandidates();
+  }
+
+  moveCaretToEdge(toEnd: boolean): void {
+    const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
+    if (state !== InputState.COMPOSING) { return; }
+    this.flushPendingAtCaret();
+    this.setCaret(toEnd ? -1 : 0);
+    this.updateCandidates();
+  }
+
+  // Delete: カーソルの後ろの 1 字を消す
+  deleteAfterCaret(): void {
+    const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
+    if (state !== InputState.COMPOSING || this.caret < 0) { return; }
+    this.flushPendingAtCaret();
+    const composing = AppStorage.get<string>('composingText') ?? '';
+    const at = this.caretIndex(composing);
+    if (at >= composing.length) { return; }
+    InputLog.recordDeleteChar(composing.charAt(at), 'DELETE');
+    this.removeFromComposing(at);
+    this.setCaret(at);
+    const next = AppStorage.get<string>('composingText') ?? '';
+    if (next.length === 0) {
+      AppStorage.setOrCreate('inputState', InputState.IDLE);
+    }
+    this.resetConversionRangeForPc();
+    this.updateCandidates();
+  }
+
+  // 今のカーソルの位置が英字入力の部分か (続けて打つ英字をローマ字にしないか)
+  isAlphaAtCaret(): boolean {
+    if (this.alphaFrom < 0) { return false; }
+    const composing = AppStorage.get<string>('composingText') ?? '';
+    return this.caretIndex(composing) >= this.alphaFrom;
+  }
+
+  // 英字入力: ローマ字にせず、打ったとおりの字を読みに入れる。まだ英字入力でなければ、
+  // ここから後ろを英字入力にする (読みの頭なら読みが丸ごと英字)
+  insertRawChar(ch: string): void {
+    const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
+    if (state === InputState.SELECTING) {
+      this.commitTopCandidate();
+    }
+    this.flushPendingAtCaret();
+    const composing = AppStorage.get<string>('composingText') ?? '';
+    const at = this.caretIndex(composing);
+    InputLog.recordKey(ch, ch, '', 'ALPHA');
+    this.insertAtCaret(ch);
+    if (this.alphaFrom < 0 || at < this.alphaFrom) { this.alphaFrom = at; }
+    AppStorage.setOrCreate('inputState', InputState.COMPOSING);
+    this.resetConversionRangeForPc();
+    this.updateCandidates();
+  }
+
+  // PCモードで読みを打ち足した・消したら、変換する範囲を読み全体に戻す。範囲を縮めたまま
+  // (Shift+← や、前の方だけ確定した残り) 打ち足すと、打ち足した分が変換されないため
+  // (Windows の IME も、打ち足せば読み全体を変換し直す)
+  private resetConversionRangeForPc(): void {
+    if (!this.isPcMode() || this.conversionEnd === 0) { return; }
+    this.conversionEnd = 0;
+    AppStorage.setOrCreate('convEnd', 0);
+  }
+
+  // 入力中・変換中のものを確定する (Ctrl・Alt のショートカットを素通しする前、
+  // モードを切り替える前、絵文字・設定を開く前)。変換していない読みは
+  // Windows の IME と同じく、かなのまま確定する。
+  commitComposition(): void {
+    this.settleCaret();
+    const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
+    if (state === InputState.BUNSETSU) {
+      this.commitBunsetsu();
+    } else if (state === InputState.SELECTING) {
+      this.commitTopCandidate();
+    } else if (state === InputState.COMPOSING) {
+      this.commitRaw();
+    }
+  }
+
+  // Esc: 読みごと捨てる。読みを空にしてから updateCandidates を通すのは、
+  // 打ちかけて諦めた読みの記録 (UnknownWordLearner) と入力欄の表示の後始末を
+  // backspace で全部消したときと同じ道に乗せるため。
+  cancelComposition(): void {
+    InputLog.recordDeleteChar('', 'ESC');
+    this.clearFixedConversion();
+    this.converter.reset();
+    AppStorage.setOrCreate('composingText', '');
+    AppStorage.setOrCreate('pendingRomaji', '');
+    this.updateCandidates();
+    this.resetComposition();
+  }
+
+  // 変換中 (SELECTING) の Esc: 読みに戻って続けて打てるようにする。
+  returnToComposing(): void {
+    const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
+    if (state !== InputState.SELECTING) { return; }
+    this.clearFixedConversion();
+    AppStorage.setOrCreate('inputState', InputState.COMPOSING);
+    AppStorage.setOrCreate('selectedCandidateIndex', 0);
+    this.updateCandidates();
+  }
+
+  // 候補の選択を index へ (はみ出したら端で止める)。文節の編集中は、選んだ候補を
+  // その文節の表記にもする (Enter や ←→ でそのまま確定・移動できるように)。
+  setCandidateSelection(index: number): void {
+    const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
+    if (state !== InputState.SELECTING && state !== InputState.BUNSETSU) { return; }
+    const candidates = AppStorage.get<string[]>('candidates') ?? [];
+    if (candidates.length === 0) { return; }
+    const idx = Math.max(0, Math.min(candidates.length - 1, index));
+    AppStorage.setOrCreate('selectedCandidateIndex', idx);
+    if (state === InputState.BUNSETSU && this.bCur < this.bChosen.length) {
+      this.bChosen[this.bCur] = candidates[idx];
+      this.publishBunsetsuTexts();
+    } else {
+      InputLog.recordSpace(state, AppStorage.get<string>('composingText') ?? '', idx, candidates.length);
+    }
+    this.syncPreviewText();
+  }
+
+  // 候補の選択を delta だけ動かす (端まで行ったら反対の端へ回る)。
+  moveCandidateSelection(delta: number): void {
+    const candidates = AppStorage.get<string[]>('candidates') ?? [];
+    if (candidates.length === 0) { return; }
+    const cur = AppStorage.get<number>('selectedCandidateIndex') ?? 0;
+    let idx = (cur + delta) % candidates.length;
+    if (idx < 0) { idx += candidates.length; }
+    this.setCandidateSelection(idx);
+  }
+
+  // 変換中に ←/→: 文節ごとに選び直すモードへ。左から入ったら最後の文節に合わせる。
+  beginBunsetsuEdit(fromEnd: boolean): void {
+    const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
+    if (state === InputState.SELECTING) {
+      this.clearFixedConversion();
+      AppStorage.setOrCreate('inputState', InputState.COMPOSING);
+    } else if (state !== InputState.COMPOSING) {
+      return;
+    }
+    this.handleBunsetsu();
+    if (fromEnd && this.bSegs.length > 1) {
+      this.selectBunsetsuSegment(this.bSegs.length - 1);
+    }
+    this.syncPreviewText();
+  }
+
+  // F6〜F10: 読み (文節の編集中はその文節) を convert で書き換えた 1 つだけの
+  // 候補を、選んだ状態で出す。Enter で確定、続けて打てばそれを確定して次へ。
+  presentFixedConversion(convert: (reading: string) => string): void {
+    this.settleCaret();
+    const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
+    if (state === InputState.IDLE) { return; }
+    if (state === InputState.BUNSETSU) {
+      if (this.bCur >= this.bSegs.length) { return; }
+      const text = convert(this.bSegs[this.bCur]);
+      this.bChosen[this.bCur] = text;
+      const rest = (AppStorage.get<string[]>('candidates') ?? []).filter((c: string) => c !== text);
+      AppStorage.setOrCreate('candidates', [text].concat(rest));
+      AppStorage.setOrCreate('selectedCandidateIndex', 0);
+      this.publishBunsetsuTexts();
+      this.syncPreviewText();
+      return;
+    }
+    this.appendPendingRomaji();
+    const composing = AppStorage.get<string>('composingText') ?? '';
+    if (composing.length === 0) { return; }
+    // 変換範囲を縮めていても、F キーは読み全体に掛ける (Windows と同じ)
+    this.conversionEnd = 0;
+    AppStorage.setOrCreate('convEnd', 0);
+    const text = convert(composing);
+    this.fixedConversion = text;
+    InputLog.recordVariant('fkey', composing, text);
+    AppStorage.setOrCreate('candidates', [text]);
+    AppStorage.setOrCreate('selectedCandidateIndex', 0);
+    AppStorage.setOrCreate('inputState', InputState.SELECTING);
+    this.syncPreviewText();
+  }
+
+  // 今の状態に合わせて入力欄の表示を出し直す (選択を動かしただけのときなど、
+  // updateCandidates を通らない変更の後に PhysicalKeyRouter が呼ぶ)。
+  refreshPreview(): void {
+    this.syncPreviewText();
+  }
+
+  // 文節の表記と、今どの文節を選んでいるかを配る (候補の一覧には触らない)。
+  private publishBunsetsuTexts(): void {
+    const segTexts: string[] = this.bChosen.map((ch: string, i: number) =>
+      i === this.bCur ? `[${ch}]` : ch
+    );
+    AppStorage.setOrCreate('bunsetsuTexts', this.bChosen.slice());
+    AppStorage.setOrCreate('bunsetsuRaw', this.bSegs.slice());
+    AppStorage.setOrCreate('bunsetsuCurrent', this.bCur);
+    AppStorage.setOrCreate('bunsetsuDisplay', segTexts.join(''));
+  }
+
+  // 入力欄に出す文字列。ソフトキーボードは今までどおり読み (かな) を出す。
+  // PCモードは Windows の IME と同じく、変換中は選んでいる候補を、文節の
+  // 編集中は文節の表記をつないだものを出す (候補ウィンドウはカーソルの下に
+  // 出るので、入力欄側に結果が見えていないと何を確定するのか分からない)。
+  private previewTextForState(): string {
+    const reading = this.readingWithPending();
+    if (!(AppStorage.get<boolean>('pcModeActive') ?? false) || reading.length === 0) {
+      return reading;
+    }
+    const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
+    if (state === InputState.BUNSETSU && this.bChosen.length > 0) {
+      return this.bChosen.join('');
+    }
+    if (state === InputState.SELECTING) {
+      const candidates = AppStorage.get<string[]>('candidates') ?? [];
+      const idx = AppStorage.get<number>('selectedCandidateIndex') ?? 0;
+      if (idx >= 0 && idx < candidates.length) {
+        const composing = AppStorage.get<string>('composingText') ?? '';
+        return candidates[idx] + this.splitAtConversionEnd(composing)[1];
+      }
+    }
+    return reading;
+  }
 }
 
 // ---------- KeyboardController ----------
@@ -4482,6 +4912,8 @@ export class KeyboardController {
     this.inputHandle.setKeyboardControllerRef(this);
     this.applyColorMode();
     this.initPanel();
+    // PCモード (物理キーボード)。つながっていなければ何もしない
+    PcModeController.getInstance().attach(this, this.inputHandle, this.context);
     this.registerListeners();
   }
 
@@ -4510,6 +4942,7 @@ export class KeyboardController {
     this.inputHandle.flushPendingSaves();
     InputLog.flush();
     this.unregisterListeners();
+    PcModeController.getInstance().detach();
     if (this.panel) {
       IMEAbility.destroyPanel(this.panel);
       this.panel = undefined;
@@ -4700,6 +5133,7 @@ export class KeyboardController {
           panel.resize(dis.width, keyHeight)
             .then(() => panel.moveTo(0, dis.height - keyHeight))
             .then(() => panel.setUiContent('pages/KeyboardPage'))
+            .then(() => { PcModeController.getInstance().onSoftPanelReady(); })
             .catch((err: Error) => console.error('shuntiIME panel init error', err));
         })
         .catch((err: Error) => console.error('shuntiIME createPanel error', err));
@@ -4754,6 +5188,12 @@ export class KeyboardController {
   }
 
   private doResizePanelNow(): void {
+    // PCモードが候補ウィンドウ・展開に使っている間は、キーボードの大きさに
+    // 戻さない (置き場所は PcModeController が決め直す)
+    if (PcModeController.getInstance().ownsSoftPanel()) {
+      PcModeController.getInstance().relayout();
+      return;
+    }
     const floating = AppStorage.get<boolean>('floatingMode') ?? false;
     // 「反復横跳び」の原因はジッタではなく display 値のフィードバック
     // ループだったので (displayForFloating のキャッシュで解決済み)、間引き
@@ -4848,6 +5288,12 @@ export class KeyboardController {
   // うっかり呼び出してキーボードを勝手に出現させないため。
   setFloatingMode(enabled: boolean): void {
     if (!this.panel) { return; }
+    // PCモードが候補ウィンドウに使っている間は flag を変えない。設定だけ覚えて
+    // おき、仮想キーを出す / PCモードを抜けるとき (restoreSoftKeyboardForPc) に効かせる
+    if (PcModeController.getInstance().ownsSoftPanel()) {
+      AppStorage.setOrCreate('floatingMode', enabled);
+      return;
+    }
     const wasVisible = this.panelVisible;
     AppStorage.setOrCreate('floatingMode', enabled);
     // モード切替の直後は必ず1回 resize()/moveTo() を通す (直前の記憶値は
@@ -4912,6 +5358,75 @@ export class KeyboardController {
       proceed();
     }
     setTimeout(proceed, 150);
+  }
+
+  // ---------- PCモード (pc/PcModeController) から使う ----------
+
+  getSoftPanel(): inputMethodEngine.Panel | undefined {
+    return this.panel;
+  }
+
+  // PcModeController が自分で show/hide したときの、表示状態の記録合わせ
+  // (setFloatingMode が「表示中だったか」を panelVisible で判断するため)。
+  noteSoftPanelVisible(visible: boolean): void {
+    this.panelVisible = visible;
+  }
+
+  // ソフトキーボードのパネルの flag を替える (候補ウィンドウ用の FLAG_CANDIDATE へ、
+  // など)。手順と待ち時間の理由は setFloatingMode と同じ: 表示中は flag を
+  // 変えられないので隠してから替え、changeFlag の完了を知る手段が無いので
+  // 少し待ってから place() で置き直し、show なら出す。
+  changeSoftPanelFlagForPc(flag: inputMethodEngine.PanelFlag, show: boolean, place: () => void): void {
+    if (!this.panel) { return; }
+    const wasVisible = this.panelVisible;
+    this.lastFloatingXPx = Number.NaN;
+    this.lastFloatingYPx = Number.NaN;
+    this.lastFloatingWPx = Number.NaN;
+    this.lastFloatingHPx = Number.NaN;
+    let proceeded = false;
+    const proceed = (): void => {
+      if (proceeded) { return; }
+      proceeded = true;
+      try {
+        this.panel?.changeFlag(flag);
+      } catch (err) {
+        console.error('shuntiIME changeSoftPanelFlagForPc changeFlag error', err);
+      }
+      setTimeout(() => {
+        place();
+        if (show) {
+          try {
+            this.panel?.show();
+            this.panelVisible = true;
+          } catch (err) {
+            console.error('shuntiIME changeSoftPanelFlagForPc show error', err);
+          }
+        }
+      }, 100);
+    };
+    // 表示中のキーボードを隠すと inputStop が誘発されることがある (setFloatingMode 参照)
+    if (wasVisible) {
+      this.suppressNextInputStop = true;
+      setTimeout(() => { this.suppressNextInputStop = false; }, 500);
+    }
+    this.panelVisible = false;
+    try {
+      this.panel.hide().then(proceed).catch(proceed);
+    } catch (err) {
+      console.error('shuntiIME changeSoftPanelFlagForPc hide error', err);
+      proceed();
+    }
+    setTimeout(proceed, 150);
+  }
+
+  // PCモードの仮想キー・PCモードを抜けたとき: 今までのソフトキーボード
+  // (設定どおり固定かフローティング) に戻す。show なら出す。
+  restoreSoftKeyboardForPc(show: boolean): void {
+    const floating = AppStorage.get<boolean>('floatingMode') ?? false;
+    this.changeSoftPanelFlagForPc(
+      floating ? inputMethodEngine.PanelFlag.FLG_FLOATING : inputMethodEngine.PanelFlag.FLG_FIXED,
+      show,
+      () => { this.doResizePanelNow(); });
   }
 
   // フローティング中のドラッグ/リサイズハンドルからライブに呼ばれる。
@@ -5077,7 +5592,11 @@ export class KeyboardController {
 
   private registerListeners(): void {
     try {
-      display.on('change', () => { this.resizePanel(); this.applyColorMode(); });
+      display.on('change', () => {
+        this.resizePanel();
+        this.applyColorMode();
+        PcModeController.getInstance().onDisplayChanged();
+      });
     } catch (err) {
       console.error('shuntiIME display.on error', err);
     }
@@ -5095,6 +5614,9 @@ export class KeyboardController {
         // resourceManager, which actually is live.
         this.applyColorMode();
         this.inputHandle.onInputStart(kbCtrl, client);
+        // PCモードではソフトキーボードを出さない (言語バーと候補ウィンドウを
+        // PcModeController が出す)。仮想キーを出しているときは false が返る
+        if (PcModeController.getInstance().onInputStart()) { return; }
         this.panel?.show();
         this.panelVisible = true;
       });
@@ -5123,6 +5645,7 @@ export class KeyboardController {
         this.inputHandle.onInputStop();
         this.panel?.hide();
         this.panelVisible = false;
+        PcModeController.getInstance().onInputStop();
       });
 
       IMEAbility.on('setSubtype', (subtype: InputMethodSubtype) => {
@@ -5155,6 +5678,15 @@ export class KeyboardController {
       this.kbDelegate.on('textChange', (text: string) => {
         InputHandler.getInstance().onHostText(text);
       });
+      // 物理キーボード (PCモード)。消費するか素通しするかは PhysicalKeyRouter が決める。
+      // PCモードでないときは常に false (今までどおり全部アプリへ)
+      this.kbDelegate.on('keyEvent', (keyEvent: InputKeyEvent) => {
+        return PcModeController.getInstance().onKeyEvent(keyEvent);
+      });
+      // 候補ウィンドウをカーソルの下に出すための位置
+      this.kbDelegate.on('cursorContextChange', (x: number, y: number, height: number) => {
+        PcModeController.getInstance().onCursorContextChange(x, y, height);
+      });
     } catch (err) {
       console.error('shuntiIME getKeyboardDelegate error', err);
     }
@@ -5165,5 +5697,7 @@ export class KeyboardController {
     this.kbDelegate?.off('keyDown');
     this.kbDelegate?.off('selectionChange');
     this.kbDelegate?.off('textChange');
+    this.kbDelegate?.off('keyEvent');
+    this.kbDelegate?.off('cursorContextChange');
   }
 }
