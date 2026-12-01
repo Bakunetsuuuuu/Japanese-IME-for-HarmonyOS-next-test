@@ -1,4 +1,4 @@
-// 入力パッドの窓 (pages/PadPage)。Android コンテナの欄に日本語を入れるために、言語バーの ✎ から開く
+// 入力パッドの窓 (pages/PadPage)。Android コンテナの欄に日本語を入れるために、言語バーの Zori-chan のボタンから開く
 // (pc/PadOutbox のコメント)。画面の下の方に横長で出す
 import { UIAbility } from '@kit.AbilityKit';
 import { display, window } from '@kit.ArkUI';

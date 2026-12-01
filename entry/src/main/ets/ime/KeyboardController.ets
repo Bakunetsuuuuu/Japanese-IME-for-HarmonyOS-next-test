@@ -415,7 +415,7 @@ export class InputHandler {
       if (seq !== this.clientProbeSeq || this.clientChecked) { return; }
       this.clientChecked = true;
       this.clientSlow = slow;
-      AppStorage.setOrCreate('fieldNoSync', slow);   // 言語バーの入力パッドの ✎ を出す (Android コンテナの欄)
+      AppStorage.setOrCreate('fieldNoSync', slow);   // 言語バーの入力パッドのボタン (Zori-chan) を出す (Android コンテナの欄)
       PcTrace.ev('client', `${why} ${Date.now() - t0}ms slow=${slow}`);  // [PC-TRACE]
       if (slow) { console.info(`shuntiIME input field does not answer sync calls (${why}): no preview, async only`); }
       if (slow) { ClientProbe.run(client, () => seq === this.clientProbeSeq && this.inputClient === client); }  // [PC-TRACE]

@@ -31,7 +31,7 @@ struct LangBarPage {
   @StorageLink('previewInField') @Watch('onIme') previewInField: boolean = false;
   @StorageLink('bunsetsuCurrent') @Watch('onIme') bunsetsuCurrent: number = 0;
   @StorageLink('dictEditMode') @Watch('onDictEdit') dictEditMode: boolean = false;
-  // 今の欄が同期の呼び出しに答えない欄 (Android コンテナの欄) か。入力パッドの ✎ を出す
+  // 今の欄が同期の呼び出しに答えない欄 (Android コンテナの欄) か。入力パッドのボタン (Zori-chan) を出す
   @StorageLink('fieldNoSync') fieldNoSync: boolean = false;
   @State hover: string = '';
 
