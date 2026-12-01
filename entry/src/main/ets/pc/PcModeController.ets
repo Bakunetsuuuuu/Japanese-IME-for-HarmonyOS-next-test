@@ -676,9 +676,10 @@ export class PcModeController implements PcKeyHost {
   // ---------- 言語バーのボタン ----------
 
   // 入力パッド (padability/PadAbility) を開く。Android コンテナの欄に日本語を入れるため (pc/PadOutbox のコメント)
-  openPad(): void {
+  // again: 送った文章を入れた後に、続けて打てるよう出し直す
+  openPad(again: boolean = false): void {
     if (this.context === undefined) { return; }
-    PcTrace.ev('pad', 'open');  // [PC-TRACE]
+    PcTrace.ev('pad', again ? 'reopen' : 'open');  // [PC-TRACE]
     this.context.startAbility({ bundleName: 'com.shunti.japaneseime', abilityName: 'PadAbility' } as Want)
       .catch((e: Error) => { console.error('shuntiIME open pad error', JSON.stringify(e)); });
   }

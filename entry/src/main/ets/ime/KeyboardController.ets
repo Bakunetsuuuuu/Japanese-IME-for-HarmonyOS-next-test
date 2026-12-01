@@ -2358,6 +2358,8 @@ export class InputHandler {
 
   // 入力パッド (pages/PadPage) で打って送った文章を、フォーカスが戻ったこの欄に入れる (pc/PadOutbox)。
   // Android コンテナの欄でも IME からの書き込み (insertText) は届く。欄の準備と行き違わないよう少し待つ
+  private static readonly PAD_DELIVER_MS: number = 100;   // 欄に戻ってから入れるまで (欄の準備と行き違わないよう)
+  private static readonly PAD_REOPEN_MS: number = 100;    // 入れてからパッドを出し直すまで
   private deliverPadText(client: inputMethodEngine.InputClient): void {
     PadOutbox.take().then((text: string) => {
       if (text.length === 0) { return; }
@@ -2368,7 +2370,11 @@ export class InputHandler {
         client.insertText(text).catch((e: Error) => {
           console.error('shuntiIME pad insert error', JSON.stringify(e));
         });
-      }, 200);
+        // 続けて打てるようにパッドを出し直す (PCモードのとき。入れた後に少し待ってからフォーカスを移す)
+        if (this.isPcMode()) {
+          setTimeout(() => { PcModeController.getInstance().openPad(true); }, InputHandler.PAD_REOPEN_MS);
+        }
+      }, InputHandler.PAD_DELIVER_MS);
     });
   }
 
