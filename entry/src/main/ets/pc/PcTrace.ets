@@ -31,7 +31,7 @@
 // ---------------------------------------------------------------------------
 //  呼び出しはすべて 1 行で、行末に `// [PC-TRACE]` が付いている (import の行も)。
 //    grep -rl '\[PC-TRACE\]' entry/src/main/ets | xargs sed -i '/\[PC-TRACE\]/d'
-//    rm entry/src/main/ets/pc/PcTrace.ets entry/src/main/ets/pc/ClientProbe.ets tools/pull_pc_trace.js
+//    rm entry/src/main/ets/pc/PcTrace.ets tools/pull_pc_trace.js
 //  で跡形なく外れる (ほかのコードはこのファイルに依存していない)。
 // ===========================================================================
 

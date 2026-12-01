@@ -31,8 +31,6 @@ struct LangBarPage {
   @StorageLink('previewInField') @Watch('onIme') previewInField: boolean = false;
   @StorageLink('bunsetsuCurrent') @Watch('onIme') bunsetsuCurrent: number = 0;
   @StorageLink('dictEditMode') @Watch('onDictEdit') dictEditMode: boolean = false;
-  // 今の欄が同期の呼び出しに答えない欄 (Android コンテナの欄) か。入力パッドのボタン (Zori-chan) を出す
-  @StorageLink('fieldNoSync') fieldNoSync: boolean = false;
   @State hover: string = '';
 
   private onIme(): void {
@@ -129,24 +127,6 @@ struct LangBarPage {
           .onClick(() => { PcModeController.getInstance().toggleImeOnOff(); })
 
         Blank()
-
-        // 入力パッド (Android コンテナの欄だけ。物理キーが IME に届かないので、パッドで打って送る。pc/PadOutbox)。
-        // 絵は Zori-chan (Windows 版の言語バーのキャラクター。desktop/windows/art/zori-chan.png を縮めたもの)
-        if (this.fieldNoSync) {
-          Row() {
-            Image(this.isDark ? $r('app.media.zori_chan_white') : $r('app.media.zori_chan'))
-              .width(20)
-              .height(20)
-              .objectFit(ImageFit.Contain)
-          }
-          .width(BUTTON_W)
-          .height(BUTTON_H)
-          .justifyContent(FlexAlign.Center)
-          .borderRadius(4)
-          .backgroundColor(this.buttonBg('pad', false))
-          .onHover((isHover: boolean) => { this.setHover('pad', isHover); })
-          .onClick(() => { PcModeController.getInstance().openPad(); })
-        }
 
         // 仮想キー
         Row() {

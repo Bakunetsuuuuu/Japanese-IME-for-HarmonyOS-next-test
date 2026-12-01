@@ -2,7 +2,6 @@
   "src": [
     "pages/KeyboardPage",
     "pages/LangBarPage",
-    "pages/PadPage",
     "pages/Index",
     "pages/PrivacyPolicy",
     "pages/License",
