@@ -81,7 +81,7 @@ export function estimateTextWidthVp(text: string, fontVp: number): number {
 
 // ---------- 言語バー (vp) ----------
 export const LANGBAR_MARGIN_VP: number = 4;
-export const LANGBAR_BODY_W_VP: number = 210;   // 入力パッドの ✎ (Android コンテナの欄だけ) の分を含む
+export const LANGBAR_BODY_W_VP: number = 210;   // 入力パッドのボタン (Zori-chan。Android コンテナの欄だけ) の分を含む
 export const LANGBAR_BODY_H_VP: number = 36;
 export const LANGBAR_W_VP: number = LANGBAR_BODY_W_VP + LANGBAR_MARGIN_VP * 2;
 export const LANGBAR_H_VP: number = LANGBAR_BODY_H_VP + LANGBAR_MARGIN_VP * 2;

@@ -130,18 +130,22 @@ struct LangBarPage {
 
         Blank()
 
-        // 入力パッド (Android コンテナの欄だけ。物理キーが IME に届かないので、パッドで打って送る。pc/PadOutbox)
+        // 入力パッド (Android コンテナの欄だけ。物理キーが IME に届かないので、パッドで打って送る。pc/PadOutbox)。
+        // 絵は Zori-chan (Windows 版の言語バーのキャラクター。desktop/windows/art/zori-chan.png を縮めたもの)
         if (this.fieldNoSync) {
-          Text('✎')
-            .fontSize(17)
-            .fontColor(pcTheme(this.isDark).textPrimary)
-            .textAlign(TextAlign.Center)
-            .width(BUTTON_W)
-            .height(BUTTON_H)
-            .borderRadius(4)
-            .backgroundColor(this.buttonBg('pad', false))
-            .onHover((isHover: boolean) => { this.setHover('pad', isHover); })
-            .onClick(() => { PcModeController.getInstance().openPad(); })
+          Row() {
+            Image(this.isDark ? $r('app.media.zori_chan_white') : $r('app.media.zori_chan'))
+              .width(20)
+              .height(20)
+              .objectFit(ImageFit.Contain)
+          }
+          .width(BUTTON_W)
+          .height(BUTTON_H)
+          .justifyContent(FlexAlign.Center)
+          .borderRadius(4)
+          .backgroundColor(this.buttonBg('pad', false))
+          .onHover((isHover: boolean) => { this.setHover('pad', isHover); })
+          .onClick(() => { PcModeController.getInstance().openPad(); })
         }
 
         // 仮想キー
