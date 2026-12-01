@@ -706,10 +706,12 @@ export class AiConverter {
     const tk = f(reading);
     if (tk === undefined || tk.spans.length !== reading.length) { return undefined; }
     if (!/[A-Za-z]/.test(reading.slice(from)) && !/[lx]/.test(tk.keys) && !kkc.hasLatinWord(tk.keys)) { return undefined; }
+    // キーは読みの終わりで切らず、打ちかけのローマ字の分まで渡す (PC 版 prime_keys の raw_.substr(ks) と同じ)。
+    // エンジンは英字の語が読みの終わりを越えて打ちかけのキーまで伸びるのを許すので、githu + b (読み ぎてゅ) の
+    // 打っている間から GitHub が出る (読みの終わりで切ると Space を押すまで出なかった)
     const base = from > 0 ? tk.spans[from - 1] : 0;
-    const end = tk.spans[reading.length - 1];
-    if (end <= base) { return undefined; }
-    return { keys: tk.keys.slice(base, end), spans: tk.spans.slice(from).map((e: number) => e - base) } as TypedKeys;
+    if (tk.keys.length <= base) { return undefined; }
+    return { keys: tk.keys.slice(base), spans: tk.spans.slice(from).map((e: number) => e - base) } as TypedKeys;
   }
 
   // 変換中にまた頼まれたら、終わったあとで最新の 1 つだけを変換する (古い読みの変換を溜めない)
